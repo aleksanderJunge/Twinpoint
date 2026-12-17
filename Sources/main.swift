@@ -104,7 +104,7 @@ final class Coordinator: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Sharing \(sharedApp)", action: nil, keyEquivalent: "")
         if let permitted {
-            menu.addItem(withTitle: "Revoke presses for \(permitted)", action: #selector(revoke), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Revoke control for \(permitted)", action: #selector(revoke), keyEquivalent: "").target = self
         }
         menu.addItem(withTitle: "Stop sharing", action: #selector(stopSharing), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Show Twinpoint", action: #selector(show), keyEquivalent: "").target = self

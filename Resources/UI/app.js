@@ -2,6 +2,7 @@
 (() => {
 const $ = id => document.getElementById(id);
 const icons = {
+  globe:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2a16 16 0 0 1 0 20 16 16 0 0 1 0-20',
   cube:'M12 2 3 7v10l9 5 9-5V7L12 2zm-9 5 9 5 9-5m-9 5v10M7.5 4.5l9 5',
   file:'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
   poster:'M4 3h16v18H4zM4 17l5-5 4 3 3-4 4 4M9 8h.1',
@@ -50,6 +51,8 @@ const tools=Array.from(document.querySelectorAll('[data-tool]'));
 const toolEl=k=>tools.find(b=>b.dataset.tool===k);
 let me=-1, native=false, hosting=true, host=false, demo=false, active=false;
 let virtual='',canRun=false,typing=false;
+let online=false,remoteMode=false,pair={},replyExpires=0,replyAt=0;
+let preview=false,interactive=false,controlVersion=0,windowTyping=false,askUntil=0,requestTimer;
 let people=new Map(),epoch=0,live='',ratio=16/9,room={},grant=-1,grantUntil=0,mode='point',frame=0;
 let toastTimer, controlTimer,modalKind='', drag=null,lastTap=0,paint=[],pendingMove=null,strokeBegin=false;
 const notes=new Map(),lines=new Map(),pointers=new Map();
@@ -74,9 +77,39 @@ function setTab(asHost) {
   $('start').querySelector('span').textContent=hosting?'Open room':'Request to join';
 }
 function networkHint(){
+  if(remoteMode){
+    $('networkHint').textContent=$('routing').value==='ipv6'
+      ?'Both computers need public IPv6. No address service or relay. Your guest will see your IP address.'
+      :'Cloudflare STUN checks your public address. Guests connect directly and see your IP. No relay or VPN.';
+    return;
+  }
   $('networkHint').textContent=$('network').value==='127.0.0.1'?'Only this Mac can join. Refresh after connecting to a local network.':'Invite people on the same network or private VPN. This Mac hosts the room.';
 }
+function connectionChoice(remote){
+  toast('');
+  remoteMode=!!remote&&!$('routes').hidden;
+  $('directMode').setAttribute('aria-pressed',String(remoteMode));
+  $('nearbyMode').setAttribute('aria-pressed',String(!remoteMode));
+  $('refresh').hidden=remoteMode;
+  $('localRoute').hidden=remoteMode;
+  $('onlineRoute').hidden=!remoteMode;
+  networkHint();
+}
+function joinHint(message=''){
+  const code=$('code').value.trim();
+  $('joinHint').classList.toggle('warning',!!message||code.startsWith('twinpoint3r-'));
+  $('joinHint').textContent=message||(code.startsWith('twinpoint3-')
+    ? 'Direct Internet invite. Your host will see your IP. IPv4 uses Cloudflare STUN for address discovery.'
+    : code.startsWith('twinpoint3r-')?'This is a reply. Ask the host for the original invite.':'The host will see your name and a code to verify.');
+}
+$('code').oninput=()=>joinHint();
+$('nearbyMode').onclick=()=>connectionChoice(false);
+$('directMode').onclick=()=>connectionChoice(true);
+$('routing').onchange=networkHint;
 function initial(m){
+  online=false;pair={};clearReply();
+  preview=interactive=windowTyping=false;grant=-1;grantUntil=0;askUntil=0;
+  $('controlRequest').hidden=true;$('winBar').hidden=true;
   canRun=!!m.vmAvailable;virtual='';typing=false;$('vmBar').hidden=true;
   active=false; host=false; me=-1; demo=false; live=''; frame=0;
   native=!!m.native;
@@ -98,13 +131,18 @@ function initial(m){
   }
   $('tabs').hidden=!native; $('demo').hidden=!native;
   $('welcome').textContent=native?'Start a session':'Join a room';
-  setTab(hosting); networkHint(); show('home'); toast(m.message);
+  $('routes').hidden=!native||!m.internet;
+  setTab(hosting);connectionChoice(remoteMode);joinHint(!hosting?m.message:'');show('home');toast(m.message);
 }
 $('hostTab').onclick=()=>setTab(true);
 $('joinTab').onclick=()=>setTab(false);
 $('network').onchange=networkHint;
 $('refresh').onclick=()=>send('refresh');
+function clearReply(){
+  $('returnCode').hidden=true;$('manualReply').value='';$('manualReply').hidden=true;replyExpires=0;
+}
 function waiting(title,info='',code=''){
+  clearReply();
   toast('');show('wait');$('waitTitle').textContent=title;
   $('waitInfo').textContent=info; $('verify').textContent=code;
 }
@@ -113,12 +151,13 @@ $('accessForm').onsubmit=e=>{
   const name=$('name').value.trim(),invite=$('code').value.trim();
   if(!hosting&&!invite){$('code').focus();toast('Paste the private invite from your host.');return}
   waiting(hosting?'Opening room…':'Connecting…');
-  if(hosting)send('host',{name,ip:$('network').value});
+  if(hosting)send('host',{name,ip:remoteMode?$('routing').value:$('network').value});
   else send('join',{name,invite});
 };
 $('demo').onclick=()=>{waiting('Opening two windows…');send('demo',{name:$('name').value.trim()})};
 $('cancel').onclick=()=>send('leave');
 function self(m) {
+  online=!!m.online;clearReply();
   active=true; me=m.id; host=native&&me===0; demo=!!m.demo;
   $('invite').hidden=!host||demo;
   $('options').hidden=!host;
@@ -136,17 +175,20 @@ function avatar(person){
   return a;
 }
 function roster(m){
+  const newGrant=m.control===me && m.interactive && (grant!==me||controlVersion!==m.grant);
   people=new Map(m.users.map(p=>[p.id,p]));
-  grant=m.control;
+  grant=m.control;interactive=!!m.interactive;controlVersion=m.grant||0;
+  if(grant>=0||!people.has(Number($('controlRequest').dataset.id)))$('controlRequest').hidden=true;
   grantUntil=Date.now()+m.seconds*1000;
   $('people').replaceChildren(...m.users.map(avatar));
   if(m.users.length>3)$('people').append(el('span','count',m.users.length+''));
-  $('statusLabel').textContent=(people.get(me)?.name||'You')+' · '+(demo?(host?'Host':'Guest'):(host?'Hosting':'Joined'));
+  $('statusLabel').textContent=(people.get(me)?.name||'You')+' · '+(demo?(host?'Host':'Guest'):online?(host?'Hosting direct':'Direct'):(host?'Hosting':'Joined'));
   $('status').querySelector('.online').style.background=color(people.get(me)?.color);
   for(const id of pointers.keys()) if(!people.has(id))gone(id);
   if(modalKind==='people') peopleDialog();
   clearInterval(controlTimer);
   controlBar();
+  if(newGrant&&live&&!virtual){askUntil=0;setMode('press')}
   if(grant>=0) controlTimer=setInterval(controlBar,500);
 }
 function controlBar(){
@@ -154,14 +196,87 @@ function controlBar(){
   if(seconds<=0){grant=-1;clearInterval(controlTimer)}
   $('grantBar').hidden=grant<0||!live;
   $('revoke').hidden=!host;
-  toolEl('press').hidden=grant!==me||!live;
+  $('giveBack').hidden=host||grant!==me;
+  toolEl('press').hidden=!(preview&&host||grant===me)||!live||!!virtual;
   if(grant>=0){
     const name=people.get(grant)?.name||'A guest';
-    $('grantBar').querySelector('span').textContent=(grant===me?'Select the hand tool to press supported buttons':name+' can press supported buttons')+' · '+seconds+'s';
+    const who=grant===me?'You':name;
+    $('grantBar').querySelector('span').textContent=who+(interactive?' can control this window':' can press buttons')+' · '+seconds+'s';
   }
-  if(mode==='press'&&grant!==me)setMode('point');
+  if(mode==='press'&&toolEl('press').hidden)setMode('point');
+  refreshWindowBar();
   sizeStage();
 }
+function hasWindowControl(){
+  return active&&!!live&&!virtual&&(host?preview:interactive&&grant===me&&Date.now()<grantUntil);
+}
+function usingWindow(){return mode==='press'&&hasWindowControl()}
+function inputWindow(op,values={}){
+  if(hasWindowControl()&&frame)event('window',{op,frame,grant:controlVersion,...values});
+}
+function dropWindowInput(){
+  if(windowTyping||drag?.kind==='window'){
+    inputWindow('reset');windowTyping=false;
+    if(drag?.kind==='window'){finishDrag(false);pendingMove=null}
+  }
+}
+function refreshWindowBar(){
+  const show=active&&live&&!virtual;
+  $('winBar').hidden=!show;
+  const editing=usingWindow();
+  stage.classList.toggle('interacting',editing);
+  if(!show)return;
+  $('winBar').classList.toggle('controlling',editing);
+  $('winHint').textContent=editing?(windowTyping?'Input active · Esc to release':'Click, drag or scroll'):
+     (hasWindowControl()?'Select the hand to interact':grant===me?'Use the hand to press buttons':'View and annotate');
+  $('grantWindow').hidden=!host||grant>0;
+  const b=$('useWindow');
+  b.hidden=!host&&grant>0&&grant!==me;
+  b.disabled=!host&&grant<0&&Date.now()<askUntil;
+  b.textContent=host&&!preview?'Use preview':host&&preview?'Stop input':grant===me?(mode==='press'?'Point only':'Use window'):b.disabled?'Request sent':'Request control';
+}
+function accessDialog(id){
+  const member=people.get(id);
+  if(!host||!member||!live||virtual||id<1)return;
+  openModal('access','Control for '+member.name);
+  content.append(el('p','','Choose what this person can do for 60 seconds. Confirm in the Mac dialog. Revoke from Twinpoint or the menu bar.'));
+  const choice=(title,subtitle,all)=>{
+    const b=button('','launch',()=>{closeModal();send('allow',{id,interactive:all})},all?'press':'cursor');
+    const cap=el('span');cap.append(el('strong','',title),el('small','',subtitle));b.append(cap);
+    b.id=all?'interactiveChoice':'buttonChoice';
+    content.append(b);
+  };
+  choice('Control window','Click, drag, scroll and edit supported text fields.',true);
+  choice('Buttons only','Press standard buttons, checkboxes or radio buttons.',false);
+  content.append(el('p','fine','Only allow trusted guests. Actions can change data or send information. Use a non-sensitive window.'));
+}
+function controlRequest(m){
+  if(!host||!live||virtual||m.epoch!==epoch||!people.has(m.id)||grant>0)return;
+  const banner=$('controlRequest');
+  clearTimeout(requestTimer);
+  banner.hidden=false;banner.dataset.id=String(m.id);
+  banner.querySelector('strong').textContent=m.name+' requests window control';
+  $('refuseControl').onclick=()=>banner.hidden=true;
+  $('reviewControl').onclick=()=>{banner.hidden=true;accessDialog(m.id)};
+  requestTimer=setTimeout(()=>banner.hidden=true,25000);
+}
+$('useWindow').onclick=()=>{
+  if(host){send('preview',{enabled:!preview});return}
+  if(grant===me){setMode(mode==='press'?'point':'press');return}
+  if(grant>0||Date.now()<askUntil)return;
+  event('askControl');askUntil=Date.now()+25000;refreshWindowBar();setTimeout(refreshWindowBar,25200);
+};
+$('grantWindow').onclick=()=>{
+  const others=Array.from(people.keys()).filter(i=>i>0);
+  if(others.length===1)accessDialog(others[0]);else peopleDialog();
+};
+$('giveBack').onclick=()=>{dropWindowInput();send('giveBack',{grant:controlVersion});setMode('point')};
+$('winHelp').onclick=()=>{
+  openModal('help','Using a shared Mac window');
+  content.append(el('p','',host?'Use preview lets you interact here. Give control lets one guest use this window for 60 seconds. Each requires confirmation and macOS Accessibility access.':'Request control and wait for the host to approve. The hand tool interacts with the shared app. The arrow points and annotates.'));
+  content.append(el('p','','Click a standard text field to type, select text by dragging, or move a slider. For canvas gestures the original app must be in front. Canvas drags apply on release.'));
+  content.append(el('p','fine','Support varies by app. Shortcuts, secure fields, menus and dialogs are excluded. Both people may share a keyboard focus in native apps.'));
+};
 function request(m){
   room=m;
   const r=m.requests?.[0];
@@ -191,6 +306,7 @@ function confirmAction(title,body,label,ok){
   content.append(el('p','',body),row);
 }
 function inviteDialog(){
+  if(online){internetDialog();return}
   openModal('invite','Invite someone');
   const info=el('p','',room.ip==='127.0.0.1'?'This room is limited to this Mac. To invite another device, start a room on your network.':'Send the private invite to someone on the same network or VPN. They can paste it into Join in Twinpoint.');
   const address=el('div','address'),i=el('i');icon(i,'lock');
@@ -201,6 +317,83 @@ function inviteDialog(){
   });
   content.append(info,address,copy,el('p','fine','Check the six-digit code with the person before you admit them. Everyone admitted can see the shared window.'),rotate);
 }
+function timeLeft(exp){
+  const n=Math.max(0,Math.ceil(exp-Date.now()/1000));
+  return n?Math.floor(n/60)+':'+String(n%60).padStart(2,'0')+' left':'Expired';
+}
+function updatePairTime(){
+  if($('pairTimer')){
+    const left=timeLeft(pair.expires);
+    $('pairTimer').textContent=left;
+    if(left==='Expired'&&$('copy'))$('copy').disabled=true;
+  }
+  if(replyExpires){
+    $('replyHint').textContent=timeLeft(replyExpires)+(Date.now()-replyAt>35000
+      ?' · Still waiting? Ask the host to check the reply. If both devices use the same Wi-Fi, try a local room.'
+      :' · Keep this window open while the host connects.');
+  }
+}
+setInterval(updatePairTime,1000);
+function offerReply(m){
+  if(active)return;
+  waiting('Send a reply to the host','Copy the reply and send it back privately. The host can paste it into Invite on their Mac to open a direct connection.');
+  $('returnCode').hidden=false;
+  $('copyReply').querySelector('span').textContent='Copy reply';
+  replyExpires=m.expires;replyAt=Date.now();updatePairTime();
+}
+$('copyReply').onclick=()=>send('copyReply');
+function pairState(m){
+  if(!host||!online)return;
+  pair=m;
+  if(m.show||modalKind==='invite')internetDialog();
+  else if(m.state==='error')toast(m.reason);
+}
+function internetDialog(){
+  openModal('invite','Invite over the internet');
+  const state=pair.state||'idle';
+  const locked=people.size>=6||!!room.requests?.length;
+  const make=()=>send('newPair');
+  const cancel=button('Cancel invite','textOnly',()=>{closeModal();send('rotate')});
+  if(state==='idle'||state==='error'){
+    const info=people.size>=6?'The room is full. Up to five guests can join.':locked?'Admit or decline the pending request first.':'Create a one-time invite for your next guest. It expires in five minutes.';
+    content.append(el('p',state==='error'?'warning':'',pair.reason||info));
+    if(!locked){
+      const next=button('Create new invite','primary full',make,'invite');next.id='newPair';content.append(next);
+    }
+    if(state==='error')content.append(el('p','fine','Use a local room on the same Wi-Fi. For different networks, try switching one side to a hotspot. There is no relay fallback.'));
+    return;
+  }
+  if(state!=='offer'){
+    const wait=el('div','pairWait');
+    wait.append(el('div','spinner'),el('strong','',state==='gather'?'Finding a public address…':state==='checking'?'Trying a direct connection…':'Verifying your guest…'));
+    content.append(wait,el('p','fine',state==='gather'?(pair.ipv6?'Looking for a local IPv6 route.':'Checking available routes with Cloudflare STUN.'):'Once connected, compare the six-digit code before admitting your guest.'),cancel);
+    return;
+  }
+  const step=(n,title)=>{
+    const row=el('div','pairStep');
+    row.append(el('b','',n),el('strong','',title));
+    content.append(row);return row;
+  };
+  const clock=el('span','tag');clock.id='pairTimer';
+  step('1','Send a private invite').append(clock);
+  content.append(el('p','','Send it to one person. They paste it into Join in Twinpoint 0.3. This shares your public IP address.'));
+  const copy=button('Copy private invite','primary full',()=>send('copy'),'copy');copy.id='copy';content.append(copy);
+  step('2','If asked, enter their reply');
+  content.append(el('p','','Some routers need both people to connect. If your guest sees a reply code, paste it here.'));
+  const field=el('div','field'),input=el('input');
+  input.id='answer';input.type='password';input.maxLength=120;input.placeholder='Paste guest reply';input.autocomplete='off';
+  input.setAttribute('aria-label','Guest reply');
+  const connect=button('Connect','secondary',()=>{if(input.value.trim())send('answer',{code:input.value.trim()})});
+  connect.id='connectReply';connect.disabled=true;
+  input.oninput=()=>connect.disabled=!input.value.trim();
+  input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();connect.click()}};
+  field.append(input,connect);content.append(field);
+  if(pair.reason)content.append(el('p','warning',pair.reason));
+  content.append(el('p','fine','Compare the six-digit code before admitting anyone.'));
+  const row=el('div','lineRow');
+  row.append(cancel,button('Replace invite','textOnly',()=>confirmAction('Replace this invite?','The current invitation will stop working. Guests already inside stay connected.','Replace invite',()=>send('newPairShow'))));
+  content.append(row);updatePairTime();
+}
 function peopleDialog(){
   openModal('people','People · '+people.size);
   for(const p of people.values()){
@@ -210,7 +403,7 @@ function peopleDialog(){
     if(p.id>0&&host){
       if(live&&!virtual){
         const allowed=grant===p.id;
-        row.append(button(allowed?'Revoke':'Allow presses','secondary',()=>{closeModal();send(allowed?'revoke':'allow',{id:p.id})}));
+        row.append(button(allowed?'Revoke':'Give control','secondary',()=>{if(allowed){closeModal();send('revoke')}else accessDialog(p.id)}));
       }
       if(!demo){
         const kick=button('','icon',()=>confirmAction('Remove '+p.name+'?','This will also replace the invite and cancel all waiting requests.','Remove',()=>send('remove',{id:p.id})),'close');
@@ -220,7 +413,7 @@ function peopleDialog(){
     content.append(row);
   }
   if(virtual)content.append(el('p','fine','Everyone in this room can use the app in Linux. No input is sent to the host’s Mac desktop.'));
-  else if(host&&live)content.append(el('p','fine','Optional presses work for some standard controls. One guest at a time can be allowed for 60 seconds.'));
+  else if(host&&live)content.append(el('p','fine','One guest can use this window for 60 seconds. You choose between window control and buttons only.'));
   if(host&&!demo)content.append(button('Invite someone','secondary full',inviteDialog,'invite'));
 }
 $('people').onclick=peopleDialog;
@@ -265,12 +458,12 @@ function vmFocus(enabled){
   $('vmBar').classList.toggle('typing',typing);
   $('vmHint').textContent=typing?'Keyboard active · Esc to release':'Click inside to type';
 }
-stage.onblur=()=>{if(virtual)vmFocus(false)};
+stage.onblur=()=>{if(virtual)vmFocus(false);else if(windowTyping){dropWindowInput();refreshWindowBar()}};
 $('options').onclick=()=>{
   openModal('options',live?'Window options':'Board options');
   content.append(button('Clear all ink','secondary full',()=>confirmAction('Clear everyone’s ink?','This removes all strokes on this surface.','Clear ink',()=>event('clearInk')),'pen'));
   if(!live)content.append(button('Clear board','secondary full',()=>confirmAction('Clear the board?','This removes every note and stroke from the board.','Clear board',()=>event('blank')),'trash'));
-  content.append(el('p','fine',virtual?'Ink is separate from the Linux program. Press the arrow tool to use the app again.':live?'Bring the app to the front to see guest cursors over it. Resizing clears window ink and ends any press permission.':'Drag a note to move it. Double-click to edit or delete it. Each participant can undo their own strokes.'));
+  content.append(el('p','fine',virtual?'Ink is separate from the Linux program. Press the arrow tool to use the app again.':live?'Bring the app to the front to see guest cursors. Resizing clears ink and ends window control.':'Drag a note to move it. Double-click to edit or delete it. Each participant can undo their own strokes.'));
 };
 function closeTray(){ $('tray').hidden=true; $('appList').replaceChildren(); stage.classList.remove('dragover') }
 function choose(id){closeTray();send('choose',{id})}
@@ -306,12 +499,14 @@ window.addEventListener('drop',e=>e.preventDefault());
 
 function setMode(k) {
   if(!toolEl(k)||toolEl(k).hidden)return;
+  if(mode==='press'&&k!=='press')dropWindowInput();
   mode=k;stage.dataset.tool=k;
   if(k!=='point')gone(me);
   for (const b of tools){ b.classList.toggle('on',b.dataset.tool===k);b.setAttribute('aria-pressed',String(b.dataset.tool===k)) }
   if(virtual&&k!=='point')vmFocus(false);
-  const help=virtual?'Click, drag or type':live?(host?'Use the original app to interact':'Click to ping the host'):'Drag notes or double-click to edit';
-  $('tip').textContent=({point:help,pen:'Drag to draw · ⌘Z to undo',note:'Click the board to place a note',ping:'Click to ping',press:'Click a supported control'})[k];
+  const help=virtual?'Click, drag or type':live?'Click to ping':'Drag notes or double-click to edit';
+  $('tip').textContent=({point:help,pen:'Drag to draw · ⌘Z to undo',note:'Click the board to place a note',ping:'Click to ping',press:usingWindow()?'Click a field to type':'Click a supported control'})[k];
+  refreshWindowBar();
 }
 for(const b of tools)b.onclick=()=>setMode(b.dataset.tool);
 function clearStage(){
@@ -325,6 +520,7 @@ function clearStage(){
 }
 function surface(m){
   clearStage();closeModal();closeTray();
+  preview=false;windowTyping=false;askUntil=0;$('controlRequest').hidden=true;
   epoch=m.epoch;live=m.live;ratio=Math.max(.02,Math.min(50,m.aspect));
   virtual=m.virtual||'';vmFocus(false);
   $('virtual').hidden=!host||!!live||!canRun;
@@ -481,6 +677,7 @@ function coords(e) {
 function flush(end=false) {
   if(pendingMove){
     if(virtual&&mode==='point'&&frame)event('vm',{op:'move',...pendingMove});
+    else if(drag?.kind==='window'&&usingWindow()){if(!end)inputWindow('drag',pendingMove)}
     else event('cursor',pendingMove);
     pendingMove=null
   }
@@ -505,6 +702,7 @@ function finishDrag(commit=true) {
     flush(true);
     if(drag.kind==='card')event('end',{id:drag.id,...drag.pos});
     if(drag.kind==='vm')event('vm',{op:'up',...drag.pos});
+    if(drag.kind==='window')inputWindow('up',drag.pos);
   }
   if(stage.hasPointerCapture(drag.pid))stage.releasePointerCapture(drag.pid);
   drag=null;
@@ -515,7 +713,7 @@ function move(e){
   const p=coords(e);
   if(mode==='point')pointer({...p,user:me,down:!!e.buttons});
   pendingMove={...p,down:!!e.buttons};
-  if(drag?.kind==='vm')drag.pos=p;
+  if(drag?.kind==='vm'||drag?.kind==='window')drag.pos=p;
   scheduleFlush();
   if(drag?.kind==='card'){
     const x=round(Math.min(.897,Math.max(.103,p.x+drag.dx)));
@@ -533,6 +731,14 @@ stage.onpointerdown=e=>{
   if(!$('tray').hidden){closeTray();return}
   e.preventDefault();
   const p=coords(e),pid=e.pointerId;
+  if(usingWindow()){
+    if(!frame)return;
+    stage.focus({preventScroll:true});windowTyping=true;refreshWindowBar();
+    pendingMove=null;
+    drag={kind:'window',pid,pos:p};
+    inputWindow('down',p);stage.setPointerCapture(pid);
+    return;
+  }
   if(mode==='point')pointer({...p,user:me,down:true});
   if(virtual&&mode==='point'){
     if(!frame)return;
@@ -547,7 +753,7 @@ stage.onpointerdown=e=>{
   pendingMove={...p,down:true};
   scheduleFlush();
   if(mode==='note'){editNote(-1,p);return}
-  if(mode==='press'){if(frame)event('press',{...p,frame});return}
+  if(mode==='press'){if(frame)event('press',{...p,frame,grant:controlVersion});return}
   if(mode==='pen'){
     drag={kind:'pen',pid};strokeBegin=true;paint=[[p.x,p.y]];
   }else if(mode==='point'&&n){
@@ -564,6 +770,11 @@ stage.onpointerdown=e=>{
 stage.onpointermove=move;
 let lastWheel=0;
 stage.addEventListener('wheel',e=>{
+  if(usingWindow()&&frame&&!modal.open){
+    e.preventDefault();
+    if(!e.deltaY||performance.now()-lastWheel<65)return;
+    lastWheel=performance.now();inputWindow('wheel',{dir:e.deltaY>0?1:-1,...coords(e)});return;
+  }
   if(!virtual||!frame||mode!=='point'||modal.open)return;
   e.preventDefault();
   if(performance.now()-lastWheel<48)return;
@@ -573,10 +784,14 @@ stage.onpointerup=e=>{
   if(drag&&e.pointerId!==drag.pid)return;
   move(e);finishDrag();
 };
-stage.onpointercancel=()=>finishDrag();
-stage.onlostpointercapture=()=>finishDrag();
+function cancelDrag(){
+  if(drag?.kind==='window'){dropWindowInput();refreshWindowBar()}
+  else finishDrag();
+}
+stage.onpointercancel=cancelDrag;
+stage.onlostpointercapture=cancelDrag;
 stage.onpointerleave=()=>{ if(!drag&&!padKeys.size){pendingMove=null;gone(me);event('gone')} };
-window.onblur=()=>{if(active){finishDrag();pendingMove=null;gone(me);event('gone');if(virtual)vmFocus(false);if(demo)keyboard('reset',false)}};
+window.onblur=()=>{if(active){dropWindowInput();refreshWindowBar();finishDrag();pendingMove=null;gone(me);event('gone');if(virtual)vmFocus(false);if(demo)keyboard('reset',false)}};
 // The demo's keyboard pointer belongs to the second participant. Its actions
 // travel through the same server-side ownership rules as a real second mouse.
 const padKeys=new Set();
@@ -634,6 +849,7 @@ function keyboard(key,down){
   else if(!padTimer)padTimer=setInterval(padStep,27);
 }
 function padInput(e){
+  if(usingWindow()&&windowTyping)return false;
   if(virtual&&demo&&host&&e.type==='keyup'&&e.key==='Alt'){keyboard('reset',false);return false}
   if(virtual&&(!host||!e.altKey))return false;
   if(!active||!demo||modal.open||(!virtual&&e.altKey)||e.ctrlKey||e.metaKey)return false;
@@ -646,6 +862,23 @@ window.addEventListener('keyup',padInput);
 window.addEventListener('keydown',e=>{
   if(padInput(e))return;
   if(!active||modal.open)return;
+  if(live&&!virtual&&e.key==='Escape'){
+    e.preventDefault();dropWindowInput();stage.blur();setMode('point');
+    if(host&&grant>0)send('revoke');
+    if(host&&preview)send('preview',{enabled:false});
+    return;
+  }
+  if(usingWindow()&&windowTyping&&document.activeElement===stage){
+    if(!frame||e.isComposing||drag)return;
+    const key=({Backspace:'BackSpace',Delete:'Delete',Enter:'Return',ArrowLeft:'Left',ArrowRight:'Right',Home:'Home',End:'End'})[e.key];
+    if(e.metaKey||e.ctrlKey){
+      if(e.key.toLowerCase()==='a'){e.preventDefault();inputWindow('key',{k:'All'})}
+      return;
+    }
+    if(key){e.preventDefault();inputWindow('key',{k:key,shift:e.shiftKey})}
+    else if(Array.from(e.key).length===1){e.preventDefault();inputWindow('key',{text:e.key})}
+    return;
+  }
   if(virtual){
     if(e.key==='Escape'){
       e.preventDefault();vmFocus(false);stage.blur();finishDrag();setMode('point');return;
@@ -680,10 +913,19 @@ function windowFrame(m){
 window.receive=m=>{
   switch(m.t){
     case 'initial':initial(m);break;
+    case 'pair':pairState(m);break;
+    case 'pairReply':offerReply(m);break;
+    case 'pairReady':waiting('Verifying the room…');break;
+    case 'replyCopied':$('copyReply').querySelector('span').textContent='Reply copied';break;
+    case 'replyManual':$('manualReply').hidden=false;$('manualReply').value=m.code;$('manualReply').select();break;
     case 'waiting':waiting('Waiting for the host','Compare this code with your host before joining.',m.code);break;
     case 'self':self(m);break;
     case 'roster':roster(m);break;
     case 'room':request(m);break;
+    case 'controlRequest':controlRequest(m);break;
+    case 'preview':
+      if(host){preview=!!m.active;controlBar();setMode(preview?'press':'point')}
+      break;
     case 'state':surface(m);break;
     case 'frame':windowFrame(m);break;
     case 'pad':keyboard(m.key,m.down);break;
@@ -697,7 +939,7 @@ window.receive=m=>{
     case 'clearInk':lines.clear();drawAll();break;
     case 'apps':appTray(m.apps);break;
     case 'notice':toast(m.text);break;
-    case 'copied':if($('copy')){$('copy').textContent='Invite copied';setTimeout(()=>{if($('copy'))$('copy').textContent='Copy private invite'},2500)}break;
+    case 'copied':if($('copy')){const b=$('copy'),text=b.textContent;b.textContent='Invite copied';setTimeout(()=>{if(b.isConnected)b.textContent=text},2500)}break;
   }
 };
 send('ready');

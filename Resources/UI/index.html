@@ -54,14 +54,22 @@
         <label for="name">Your name</label>
         <div class="field"><i data-i="user"></i><input id="name" placeholder="Host" maxlength="24" spellcheck="false"></div>
         <div id="hosting">
-          <label for="network">Host on <button type="button" title="Refresh network addresses" id="refresh" class="icon"><i data-i="refresh"></i></button></label>
-          <div class="field"><i data-i="network"></i><select id="network"></select><i data-i="down"></i></div>
+          <label id="connectionLabel">Connection <button type="button" title="Refresh network addresses" id="refresh" class="icon"><i data-i="refresh"></i></button></label>
+          <div class="routes" role="group" aria-labelledby="connectionLabel" id="routes" hidden>
+            <button id="nearbyMode" type="button" aria-pressed="true"><i data-i="network"></i>Local</button>
+            <button id="directMode" type="button" aria-pressed="false"><i data-i="globe"></i>Internet</button>
+          </div>
+          <div class="field" id="localRoute"><i data-i="network"></i><select id="network" aria-label="Host on"></select><i data-i="down"></i></div>
+          <div class="field" id="onlineRoute" hidden><i data-i="globe"></i><select id="routing" aria-label="Internet route">
+            <option value="internet">Direct · Automatic</option>
+            <option value="ipv6">Direct · IPv6 only</option>
+          </select><i data-i="down"></i></div>
           <p id="networkHint" class="hint"></p>
         </div>
         <div id="joining" hidden>
           <label for="code">Private invite</label>
-          <div class="field"><i data-i="link"></i><input id="code" type="password" spellcheck="false" autocomplete="off" placeholder="Paste a Twinpoint invite"></div>
-          <p class="hint">The host will see your name and a code to verify.</p>
+          <div class="field"><i data-i="link"></i><input id="code" type="password" spellcheck="false" autocomplete="off" maxlength="250" placeholder="Paste a Twinpoint invite"></div>
+          <p class="hint" id="joinHint" aria-live="polite">The host will see your name and a code to verify.</p>
         </div>
         <button class="primary start" id="start"><span>Open room</span><i data-i="right"></i></button>
       </form>
@@ -72,7 +80,13 @@
 </main>
 <main id="wait" hidden>
   <div class="spinner"></div><h2 id="waitTitle">Opening room…</h2>
-  <div id="verify"></div><p id="waitInfo"></p><button id="cancel" class="secondary">Cancel</button>
+  <div id="verify"></div><p id="waitInfo"></p>
+  <section id="returnCode" hidden>
+    <button class="primary full" id="copyReply"><i data-i="copy"></i><span>Copy reply</span></button>
+    <input id="manualReply" hidden readonly aria-label="Reply code">
+    <p id="replyHint" aria-live="polite"></p>
+  </section>
+  <button id="cancel" class="secondary">Cancel</button>
 </main>
 <main id="room" hidden>
   <header>
@@ -92,7 +106,16 @@
     <span class="vmActions"><button id="vmSave" hidden>Save PNG</button><button id="vmHelp" title="Virtual desk controls">Controls</button></span>
   </div>
   <div id="demoHelp" hidden><b>Sam’s cursor</b> &nbsp; Use the arrow keys. Hold Space to drag a note or draw.</div>
-  <div id="grantBar" hidden><span></span><button id="revoke">Revoke</button></div>
+  <div id="winBar" hidden>
+    <span class="vmOS"><i data-i="host"></i>Mac window</span>
+    <span id="winHint">View and annotate</span>
+    <div class="winActions">
+      <button id="useWindow" class="secondary">Use preview</button>
+      <button id="grantWindow" class="secondary">Give control</button>
+      <button id="winHelp">Help</button>
+    </div>
+  </div>
+  <div id="grantBar" hidden><span></span><button id="revoke">Revoke</button><button id="giveBack">Give back</button></div>
   <div id="workspace">
     <div id="stage" class="dots" tabindex="0" aria-label="Shared surface">
       <div id="opening" hidden>Waiting for the window…</div>
@@ -104,6 +127,11 @@
     <section id="request" class="floating" hidden>
       <div><strong></strong><small></small></div>
       <button class="secondary" id="decline">Decline</button><button class="primary" id="accept">Admit</button>
+    </section>
+    <section id="controlRequest" class="floating" hidden>
+      <div><strong></strong><small>Only the selected window · 60 seconds</small></div>
+      <button id="refuseControl" class="secondary">Dismiss</button>
+      <button id="reviewControl" class="primary">Review</button>
     </section>
     <section id="tray" class="floating" hidden>
       <div class="trayHead"><div><b>Share one window</b><p>Click an app or drag it onto the board, then confirm the window in macOS.</p></div>
@@ -119,7 +147,7 @@
       <button class="tool" data-tool="pen" title="Draw (P)"><i data-i="pen"></i></button>
       <button class="tool" data-tool="note" title="Add a note (N)"><i data-i="note"></i></button>
       <button class="tool" data-tool="ping" title="Ping (L)"><i data-i="ping"></i></button>
-      <button class="tool" data-tool="press" hidden title="Press supported controls (C)"><i data-i="press"></i></button>
+      <button class="tool" data-tool="press" hidden title="Use shared window (C)"><i data-i="press"></i></button>
       <div class="divider"></div>
       <button class="tool" id="undo" title="Undo my last stroke (⌘Z)"><i data-i="undo"></i></button>
       <button class="tool" id="options" title="Board options"><i data-i="more"></i></button>

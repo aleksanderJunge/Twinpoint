@@ -1,6 +1,6 @@
 # The virtual desk
 
-Twinpoint 0.2 uses [Apple’s Virtualization framework](https://developer.apple.com/documentation/virtualization/running-linux-in-a-virtual-machine) on an Apple silicon host. The bundled Linux guest is a disposable environment. Guests on other computers only need the lightweight 0.2 client. No VM needs to be installed on those computers.
+Twinpoint 0.3 uses [Apple’s Virtualization framework](https://developer.apple.com/documentation/virtualization/running-linux-in-a-virtual-machine) on an Apple silicon host. The bundled Linux guest is a disposable environment. Guests on other computers only need the lightweight 0.3 client. No VM needs to be installed on those computers.
 
 ## How input works
 

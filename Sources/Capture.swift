@@ -40,50 +40,7 @@ struct WindowTarget {
         return false
     }
 
-    var supportsPress: Bool {
-        !["com.apple.systempreferences", "com.apple.loginwindow", "com.apple.Passwords",
-          "com.apple.keychainaccess", "com.apple.SecurityAgent", "com.apple.CoreServicesUIAgent"]
-            .contains(bundle)
-    }
 
-    // No CGEvent injection. Hit-test again on each press and check the actual
-    // AX window, process, role, geometry, and current z-order before acting.
-    func press(_ p: [Double], overlay: Int) -> String? {
-        let blocked = "The host must bring the shared window to the front and leave it unobstructed."
-        let unsupported = "Only standard buttons, checkboxes and radio buttons can be pressed here."
-        guard supportsPress, AXIsProcessTrusted(), unobstructed(overlay: overlay) else { return blocked }
-        let point = CGPoint(x: bounds.minX + p[0]*bounds.width, y: bounds.minY + p[1]*bounds.height)
-        guard bounds.insetBy(dx: 4, dy: 4).contains(point), point.y >= bounds.minY + 35 else { return unsupported }
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.25)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
-              let element = hit else { return unsupported }
-        func get(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
-            var result: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(e, key as CFString, &result) == .success else { return nil }
-            return result
-        }
-        var owner: pid_t = 0
-        guard AXUIElementGetPid(element, &owner) == .success, owner == pid,
-              let role = get(element, kAXRoleAttribute) as? String,
-              [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole].contains(role),
-              (get(element, kAXEnabledAttribute) as? Bool) == true,
-              let w = get(element, kAXWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() else { return unsupported }
-        let window = w as! AXUIElement
-        guard AXUIElementGetPid(window, &owner) == .success, owner == pid,
-              get(window, kAXRoleAttribute) as? String == kAXWindowRole,
-              get(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-              let pos = get(window, kAXPositionAttribute), CFGetTypeID(pos) == AXValueGetTypeID(),
-              let size = get(window, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return unsupported }
-        var origin = CGPoint.zero, dimensions = CGSize.zero
-        guard AXValueGetValue(pos as! AXValue, .cgPoint, &origin),
-              AXValueGetValue(size as! AXValue, .cgSize, &dimensions),
-              abs(origin.x - bounds.origin.x) <= 1, abs(origin.y - bounds.origin.y) <= 1,
-              abs(dimensions.width - bounds.width) <= 1, abs(dimensions.height - bounds.height) <= 1,
-              unobstructed(overlay: overlay) else { return blocked }
-        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success ? nil : unsupported
-    }
 }
 
 final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate, SCStreamOutput {
@@ -100,6 +57,9 @@ final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate,
     private var resizing = false
     private var desiredSize = CGSize.zero
     private let overlay = MarkerOverlay()
+    private let interaction = WindowInteraction<MacWindow>()
+    weak var previewWindow: NSWindow?
+    var previewNumber: Int { previewWindow?.windowNumber ?? -1 }
     private var outside = true
     private var prev = CGPoint(x: -1, y: -1)
     private(set) var target: WindowTarget?
@@ -177,7 +137,11 @@ final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate,
         return config
     }
 
-    private func start(_ filter: SCContentFilter, target: WindowTarget) {
+    private func start(_ filter: SCContentFilter, target original: WindowTarget) {
+        var target=original
+        // Normalize the initial geometry to the same coordinates used for
+        // subsequent checks. Some windows change size as the picker closes.
+        if let rect=target.geometry(), rect.width>20, rect.height>20 {target.bounds=rect}
         let config = Self.config(target.bounds.size)
         desiredSize = CGSize(width: config.width, height: config.height)
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
@@ -202,8 +166,14 @@ final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate,
     private func track() {
         guard let host, let stream, var w = target else { return }
         ticks += 1
+        if w.pid != getpid(), ticks % 4 == 1, (host.guestControlActive || host.previewEnabled),
+           !canInteract() {
+            revoke()
+            notify("Control stopped because the selected window moved, was covered or lost focus.")
+        }
         if ticks % 5 == 1, let rect = w.geometry(), rect.width > 20, rect.height > 20, !resizing {
             let resize = w.bounds.size != rect.size
+            if rect != w.bounds {revoke()}
             w.bounds = rect
             target = w
             if resize {
@@ -253,8 +223,33 @@ final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate,
     }
 
     func press(_ p: [Double]) -> String? {
-        guard let target, !resizing, overlay.visible else { return "Bring the shared window to the front on the host Mac." }
-        return target.press(p, overlay: overlay.number)
+        guard let target, !resizing, let surface=MacWindow(target,overlay:overlay.number,preview:previewNumber) else {
+            revoke()
+            return "Bring the shared window to the front on the host Mac."
+        }
+        return surface.buttonOnly(CGPoint(x:p[0],y:p[1])) ? nil : "Only standard buttons, checkboxes and radio buttons can be pressed."
+    }
+
+    func reset(_ id:Int) { interaction.reset(id) }
+
+    func revoke() {
+        interaction.clear()
+        if host?.guestControlActive == true {host?.setControl(nil)}
+        if host?.previewEnabled == true {host?.setPreview(false)}
+    }
+
+    func canInteract() -> Bool {
+        guard let target, !resizing else{return false}
+        return MacWindow(target,overlay:overlay.number,preview:previewNumber) != nil
+    }
+
+    func act(_ input:WindowInput, by id:Int) -> String? {
+        guard let target, !resizing, let surface=MacWindow(target,overlay:overlay.number,preview:previewNumber) else{
+            interaction.reset(id)
+            revoke()
+            return "Control stopped. Keep the selected window visible, with no sheets or other windows above it."
+        }
+        return interaction.apply(input,by:id,to:surface)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -286,6 +281,7 @@ final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate,
     }
 
     func stop() {
+        interaction.clear()
         timer?.invalidate()
         timer = nil
         let old = stream
@@ -304,7 +300,7 @@ final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate,
     }
 }
 
-#if CAPTURE_TEST
+#if CAPTURE_TEST || UITEST
 // Test-only entry point for a window created by the fixture process itself.
 // The distributed application has no entry point that can skip the picker.
 extension Capture {
@@ -314,7 +310,8 @@ extension Capture {
         guard filter.style == .window, filter.includedWindows.count == 1,
               filter.includedWindows.first?.windowID == window.windowID else {return false}
         start(filter, target:WindowTarget(pid:getpid(), id:window.windowID,
-            app:"Color test",bundle:"local.twinpoint.colortest",bounds:window.frame))
+            app:window.title=="Window Lab" ? "Window Lab" : "Color test",
+            bundle:"local.twinpoint.colortest",bounds:window.frame))
         return true
     }
 }

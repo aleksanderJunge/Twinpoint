@@ -39,6 +39,7 @@ private final class LocalWebView: WKWebView {
 final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSWindowDelegate {
     let window: NSWindow
     let capture = Capture()
+    let internet = InternetRoom()
     private var virtual:VirtualDesk?
     private let web: LocalWebView
     var webView: WKWebView { web }
@@ -48,7 +49,7 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
     var isCompanion = false
     var companionInvite: Invitation?
     var loaded = false
-    var busy: Bool { host != nil || guest != nil }
+    var busy: Bool { host != nil || guest != nil || internet.joining }
     private var showingDialog = false
     private var copyChange: Int?
     private var closing = false
@@ -99,6 +100,9 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
         root.addSubview(bar)
         window.contentView = root
         capture.notify = { [weak self] in self?.notice($0) }
+        capture.previewWindow = window
+        internet.deliver = { [weak self] in self?.deliver($0) }
+        internet.clearClipboard = { [weak self] in self?.clearClipboard() }
         capture.setStatus = { [weak self] app in self?.coordinator?.status(app: app) }
         web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
     }
@@ -130,6 +134,7 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
 
     func home(_ reason: String = "") {
         deliver(["t": "initial", "networks": Invitation.interfaces(), "message": reason, "native": true,
+                 "internet":DirectHelper.executable != nil,
                  "vmAvailable":VirtualDesk.bundled != nil])
     }
 
@@ -144,6 +149,7 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
         }
         guest?.stop()
         guest = nil
+        internet.stop()
         if !closing {
             if isCompanion {
                 if let parent = coordinator?.primary, parent.host?.demo == true {
@@ -168,27 +174,36 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
         coordinator?.closed(self)
     }
 
-    private func open(_ ip: String, name: String, demo: Bool) {
+    private func open(_ selection: String, name: String, demo: Bool) {
         guard !busy else { return }
+        let online = ["internet","ipv6"].contains(selection) && !demo
+        let ip = online ? "127.0.0.1" : selection
         guard Invitation.interfaces().contains(where: { $0["ip"] == ip }) else {
             home("That network address has changed. Pick a current one.")
             return
         }
         do {
-            let room = try HostRoom(ip: ip, name: name.isEmpty ? "Host" : name, demo: demo)
+            let room = try HostRoom(ip: ip, name: name.isEmpty ? "Host" : name, demo: demo, online: online)
             host = room
             capture.host = room
             room.sendUI = { [weak self] m in self?.deliver(m) }
-            room.onOpen = { [weak self] invite in
-                guard let self else { return }
+            room.onOpen = { [weak self, weak room] invite in
+                guard let self, let room, self.host === room else { return }
                 if demo { self.coordinator?.openCompanion(invite) }
+                if online { self.internet.host(room,ipv6Only:selection=="ipv6") }
             }
+            room.onRotate = { [weak self] in self?.clearClipboard() }
             room.onProblem = { [weak self] reason in self?.end(reason) }
             room.onOverlay = { [weak self] m in self?.capture.draw(m) }
             room.onPress = { [weak self] p in
                 guard let self else { return "Sharing ended." }
                 return self.capture.press(p)
             }
+            room.onWindowInput = { [weak self] id,input in
+                guard let self, !self.showingDialog else {return "The host is reviewing a dialog."}
+                return self.capture.act(input,by:id)
+            }
+            room.onWindowReset = { [weak self] id in self?.capture.reset(id) }
             room.onControlChange = { [weak self] name in self?.coordinator?.control(name) }
             room.start()
         } catch { end("Couldn’t start this room. " + error.localizedDescription) }
@@ -338,27 +353,46 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
         return panel.runModal() == .alertSecondButtonReturn
     }
 
-    private func authorize(_ id: Int) {
-        guard let room = host, let member = room.members[id], id > 0,
-              let target = capture.target, room.board.sharing else { return }
-        guard target.supportsPress else { notice("Presses are disabled for this app."); return }
+    private func authorize(_ id: Int, interactive: Bool = false) {
+        guard let room = host, let member = room.members[id], id >= 0,
+              let target = capture.target, room.board.sharing, room.board.virtual.isEmpty else { return }
+        guard target.supportsInteraction else { notice("This app is available for viewing and drawing only."); return }
         let epoch = room.board.epoch
-        guard confirm("Allow \(member.name) to press controls in \(target.app)?",
-          "For 60 seconds, this person can activate supported buttons, checkboxes and radio buttons in the chosen window. These actions can change data or send information. Only allow someone you trust. Keep that window in front. Use the Twinpoint menu bar item to revoke access or stop sharing.\n\nmacOS may ask for Accessibility access. That permission is broad and is optional.",
-          "Allow for 60 seconds") else { return }
-        guard host === room, room.board.epoch == epoch, room.members[id] != nil else { return }
+        let local = id == 0
+        let title = local ? "Interact with \(target.app) in Twinpoint?" :
+            "Allow \(member.name) to \(interactive ? "control the shared window" : "press buttons") in \(target.app)?"
+        let action = interactive ? "click, drag, scroll and edit supported text fields" : "press standard buttons, checkboxes and radio buttons"
+        let scope = local ? "You can \(action) from the preview until you stop input. This does not grant guests access." :
+            "For 60 seconds, this guest can \(action) in the selected window. They could change data, send information or start a purchase. Allow only someone you trust and watch their actions. Revoke from Twinpoint or the menu bar."
+        guard confirm(title,scope+"\n\nKeep the shared app visible. Use a non-sensitive document. macOS Accessibility access applies more broadly and can be removed in System Settings.",
+                      local ? "Use preview" : "Allow for 60 seconds") else{return}
+        guard host === room, room.board.epoch == epoch, room.members[id] != nil,
+              let current=capture.target,current.id==target.id,current.pid==target.pid,current.bounds==target.bounds else { return }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         guard AXIsProcessTrustedWithOptions([key: true] as CFDictionary) else {
-            notice("If you grant Accessibility access, open People and allow presses again.")
+            notice("If you grant Accessibility access, come back and choose window control again.")
             return
         }
-        room.setControl(id)
-        notice("Bring the shared window to the front. Revoke from the menu bar at any time.")
+        guard capture.canInteract() else {
+            notice("Use a standard window. Keep it visible behind Twinpoint and close any dialogs.")
+            return
+        }
+        if local { room.setPreview(true) }
+        else { room.setControl(id,interactive:interactive) }
+        notice(local ? "Click in the preview to interact. Esc stops input." : "Guest access lasts 60 seconds. Revoke at any time.")
     }
 
     private func clearClipboard() {
         if let copyChange, copyChange == NSPasteboard.general.changeCount { NSPasteboard.general.clearContents() }
         copyChange = nil
+    }
+
+    private func copyPrivate(_ text: String, event: String) {
+        let paste = NSPasteboard.general
+        paste.clearContents()
+        guard paste.setString(text, forType:.string) else { notice("Couldn’t copy. Please try again."); return }
+        copyChange = paste.changeCount
+        deliver(["t":event])
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -375,8 +409,16 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
         case "demo" where !busy && !isCompanion: open("127.0.0.1", name: name.isEmpty ? "Alex" : name, demo: true)
         case "host" where !busy && !isCompanion: open(m.str("ip"), name: name, demo: false)
         case "join" where !busy:
-            guard let invite = Invitation(m.str("invite")) else { home("Paste the complete private invite from the host."); return }
+            let input = m.str("invite").trimmingCharacters(in:.whitespacesAndNewlines)
+            if input.hasPrefix("twinpoint3-"), input.utf8.count <= 220 {
+                internet.join(input, ready: { [weak self] ticket in self?.join(ticket,name:name) },
+                              failed: { [weak self] error in self?.end(error) })
+                return
+            }
+            guard let invite = Invitation(input) else { home("Paste the complete private invite from the host."); return }
             join(invite, name: name)
+        case "copyReply" where internet.joining:
+            if let reply = internet.reply { copyPrivate(reply,event:"replyCopied") }
         case "leave": end()
         default:
             if let guest { guest.event(m); return }
@@ -393,20 +435,25 @@ final class Desktop: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSW
             case "admit": host.admit(id)
             case "remove": host.remove(id)
             case "rotate": clearClipboard(); host.rotate()
+            case "newPair" where host.online: internet.create()
+            case "newPairShow" where host.online: internet.create(show:true)
+            case "answer" where host.online: internet.answer(m.str("code"))
             case "copy":
-                if let invite = host.invitation, !host.demo {
-                    let paste = NSPasteboard.general
-                    paste.clearContents()
-                    paste.setString(invite.text, forType: .string)
-                    copyChange = paste.changeCount
-                    deliver(["t": "copied"])
+                if host.online {
+                    if let code = internet.invitation { copyPrivate(code,event:"copied") }
+                    else { notice("Create a new Internet invite first.") }
+                } else if let invite = host.invitation, !host.demo {
+                    copyPrivate(invite.text,event:"copied")
                 }
             case "apps": appTray()
             case "choose": choose(id > 0 ? Int32(exactly: id) : nil)
             case "virtual": startVirtual(m.str("mode"))
             case "exportVM": exportImage()
             case "stop": stopSurface()
-            case "allow": authorize(id)
+            case "allow" where id>0: authorize(id,interactive:m.flag("interactive"))
+            case "preview":
+                if m.flag("enabled") {authorize(0,interactive:true)}
+                else {host.setPreview(false)}
             case "revoke": host.setControl(nil)
             default: host.local(m)
             }

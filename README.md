@@ -1,43 +1,54 @@
 # Twinpoint
 
-One Mac hosts a room for up to six people. Everyone gets a cursor. Move notes and draw together, point at a shared Mac window, or click, drag and type at the same time in a supported Linux app.
+Work together in one window with a cursor for each person. A Mac hosts the board, an optional Linux desktop or a selected Mac app. Up to five guests can join from home. No VPN, rented server, account or voice call is required.
 
-**[Download the Mac host](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.2.0/Twinpoint-Host-Mac.zip)** · [All downloads](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.2.0) · [User guide](docs/guide.md) · [Build and test](DEVELOPMENT.md)
+**[Download the Mac host](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.3.0/Twinpoint-Host-Mac.zip)** · [All downloads](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0) · [User guide](docs/guide.md) · [Build and test](DEVELOPMENT.md)
 
 ![Two people adjusting separate text sizes on the same poster, with green and orange cursors labelled Host and Sam](docs/preview.png)
 
-## Pick a download
+## Downloads
 
-| What you want to do | Platform | Twinpoint 0.2.0 |
+Use 0.3 on both computers for Internet rooms and interactive Mac windows.
+
+| What you want to do | Platform | Twinpoint 0.3.0 |
 | --- | --- | --- |
-| Host a virtual desk, share a window or join a room | Apple silicon Mac, macOS 15.2+ | [Mac host with Linux included](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.2.0/Twinpoint-Host-Mac.zip) |
-| Join any room, host a board or share a Mac window | Intel or Apple silicon Mac, macOS 15.2+ | [Lightweight Mac app](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.2.0/Twinpoint-Guest-Mac.zip) |
-| Join a room using a local browser helper | Windows x64 | [Windows guest](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.2.0/Twinpoint-Guest-Windows-x64.zip) |
-| Join a room using a local browser helper | Linux x64 | [Linux guest](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.2.0/Twinpoint-Guest-Linux-x64.zip) |
+| Host a virtual desk, share a window or join a room | Apple silicon Mac, macOS 15.2+ | [Mac host with Linux included](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.3.0/Twinpoint-Host-Mac.zip) |
+| Join any room, host a board or share a Mac window | Intel or Apple silicon Mac, macOS 15.2+ | [Lightweight Mac app](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.3.0/Twinpoint-Guest-Mac.zip) |
+| Join using a local browser helper | Windows x64 | [Windows guest](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.3.0/Twinpoint-Guest-Windows-x64.zip) |
+| Join using a local browser helper | Linux x64 | [Linux guest](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.3.0/Twinpoint-Guest-Linux-x64.zip) |
 
-These are prototype builds. The Mac apps are ad-hoc signed and lack Apple notarization. The Windows and Linux guests are unsigned. Your operating system may block the download or launch. You can [check the SHA-256 hashes](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.2.0/SHA256SUMS.txt) or [build from source](DEVELOPMENT.md).
+These are prototype builds. The Mac apps are ad-hoc signed and lack Apple notarization. The Windows and Linux guests are unsigned. Your operating system may block launch. [Check the SHA-256 hashes](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.3.0/SHA256SUMS.txt) or [build from source](DEVELOPMENT.md).
 
-## Try it on one Mac
+## Connect from two homes
 
-1. Unzip the Mac host and open **Twinpoint.app**. Choose **Try two windows on this Mac**.
-2. In the host window, choose **Virtual desk → Poster studio**. Each window now has its own cursor in the same app.
-3. Click the title in one window and the subtitle in the other. Try changing the size sliders, dragging the lettering and switching palettes. In the host window, hold **Option** and use the arrows to move Sam’s cursor. Add **Space** to drag while you use your mouse.
-4. Choose **Save poster** before leaving. The virtual desk and its files disappear when you close it.
+1. The host chooses **Host → Internet → Direct · Automatic → Open room**. Copy the five-minute invite and send it to one guest in a private chat.
+2. The guest chooses **Join**, pastes the invite and selects **Request to join**. If **Copy reply** appears, send that reply back to the host. Keep the guest window open.
+3. The host pastes the reply in **Invite → Paste guest reply → Connect** if needed. Compare the six digits with the expected person before clicking **Admit**. Create a fresh invite for each guest.
 
-## Invite someone
+![Twinpoint host setup with Internet and automatic direct routing selected](docs/internet.png)
 
-Choose **Host**, select a reachable address and click **Open room**. Use **Invite → Copy private invite** and send it privately. The other person pastes it into **Join** in their guest app. Compare the six-digit code over a trusted channel before clicking **Admit**.
+The room uses a direct encrypted connection between each guest and the host. Automatic mode uses [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/faq/) to discover public IPv4 mappings. The service sees the source IP and port. The peers see each other's addresses. **IPv6 only** skips external discovery. **Local** keeps the original private network flow.
 
-Use a trusted local network or private VPN. The host handles connections directly. Twinpoint needs no rented server, account, microphone or voice call. Keep the room off the public internet.
+Some home routers, carrier networks and firewalls prevent direct UDP connections. Twinpoint has no relay fallback. If both devices use the same Wi-Fi, choose **Local**. For different networks, try another connection such as a mobile hotspot. [How pairing works](docs/internet.md)
 
-## What can you share?
+## Use a Mac window
 
-- **Board** gives each person their own pointer and ink. People can move different notes at the same time.
-- **Virtual desk** runs a temporary Linux VM without a network adapter or shared host folders. Poster studio and supported single-file Tkinter apps use separate input focus for each participant. Try dropping [Swatches.py](Examples/Swatches.py) onto the host board. Ordinary X11 programs may still share one text focus.
-- **Share window** shows one selected macOS window. Participants can point and annotate. The host can separately approve limited button presses. Native Mac apps keep their usual keyboard and mouse behavior.
+Choose **Share window** and confirm the exact window in the macOS picker. Try the included [Window Lab example](docs/window-lab.png) in the Mac package’s **Examples** folder first.
 
-Use only trusted participants and scripts. Everyone admitted can see the shared surface. See the [privacy and troubleshooting guide](docs/guide.md#privacy-and-troubleshooting) for permissions and the [test notes](docs/guide.md#verification-and-source) for coverage and limitations.
+- **Use preview** lets the host interact from Twinpoint.
+- **Request control** asks the host for access. The host can also choose **Give control**.
+- **Control window** allows supported clicks, drags, scrolling and text editing. **Buttons only** limits access to standard buttons, checkboxes and radio buttons. The host confirms the guest and the 60-second grant on the Mac. Use **Revoke** at any time.
+
+![The host choosing between interactive window control and buttons only](docs/control.png)
+
+macOS Accessibility permission is needed on the host for native window control. The selected app decides which controls it exposes. Canvas gestures need the original window in front and apply on release. Ordinary Mac apps may still share one keyboard focus. Only grant access to people you trust. [Controls and limitations](docs/guide.md#control-a-mac-window)
+
+## Try simultaneous typing on one Mac
+
+Unzip the full Mac host and open **Twinpoint.app**. Choose **Try two windows on this Mac → Virtual desk → Poster studio**. Edit the title in one window and the subtitle in the other. Hold **Option** and use the arrow keys to move Sam’s cursor while you use the mouse. Add **Space** to drag.
+
+The virtual desk has no network adapter, shared clipboard or host directory. Poster studio and supported single-file Tkinter apps have independent input focus. Try dropping [Swatches.py](Examples/Swatches.py) onto the host board. **Save poster** before leaving. The virtual desk and its files disappear when you close it.
 
 ## Development
 
-Read the [build instructions](DEVELOPMENT.md) for the Swift host, Go guest and test suite. The [virtual desk guide](Virtual/README.md) explains the two input paths and how to rebuild the image. The [Alpine component list](Virtual/COMPONENTS.md) links each package to its build recipe. The [lock file](Virtual/alpine.lock.json) records the exact package hashes.
+Read the [build and test instructions](DEVELOPMENT.md), [verification notes](docs/guide.md#verification-and-source) and [virtual desk guide](Virtual/README.md). The [component list](Virtual/COMPONENTS.md) and [package lock](Virtual/alpine.lock.json) identify the Linux guest inputs. See the notices for the [Go runtime](Resources/Go-LICENSE.txt) and [networking libraries](Resources/Network-Licenses.txt).

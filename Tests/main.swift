@@ -65,6 +65,16 @@ func stateTests() {
         check(Invitation.allowed(ip), "allow \(ip)")
     }
     check(Invitation(inv.text + "/extra") == nil, "invite format")
+    check(WindowInput.parse(["op":"key","k":"Cmd+Q"]) == nil, "no arbitrary shortcuts")
+    check(WindowInput.parse(["op":"key","text":"\n"]) == nil, "no control chars")
+    check(WindowInput.parse(["op":"down","x":1.08,"y":0]) == nil, "no out-of-window coordinates")
+    check(WindowInput.parse(["op":"wheel","x":0.4,"y":0.3,"dir":0]) == nil, "explicit scroll direction")
+    check(WindowInput.parse(["op":"key","text":"abc"]) == nil, "one character per edit")
+    let emoji = TextChange.plan(.edit(.back,extend:false),selected:NSRange(location:3,length:0),in:"a🌿",multiline:false)
+    check(emoji?.selection == NSRange(location:1,length:2) && emoji?.insert == "", "backspace preserves composed characters")
+    check(TextChange.plan(.edit(.newline,extend:false),selected:NSRange(location:0,length:0),in:"",multiline:false) == nil,"single line return blocked")
+    check(TextChange.plan(.text("a"),selected:NSRange(location:Int.max,length:1),in:"b",multiline:false) == nil,"bad range ignored")
+    check((try? HostRoom(ip:"10.0.0.1",name:"Host",online:true)) == nil,"internet rooms require local TLS")
 }
 
 final class TestPeer {
@@ -151,7 +161,38 @@ func linkTests() throws {
     a.send("press", ["frame":1, "x":0.2, "y":0.33])
     b.send("press", ["frame":3, "x":0.3, "y":0.2])
     wait("authorized press to test double only") { presses == 1 }
+    var edits = [Int](), resets = [Int]()
+    host.onWindowInput = { id,_ in edits.append(id);return nil }
+    host.onWindowReset = { resets.append($0) }
+    host.setControl(b.id,interactive:true)
+    wait("interactive control granted"){b.last("roster")?.flag("interactive")==true}
+    let version = b.last("roster")!.num("grant")
+    let action:Message=["op":"down","x":0.24,"y":0.7,"frame":3,"grant":version]
+    a.send("window",action)
+    b.send("window",["op":"key","k":"Quit","frame":3,"grant":version])
+    b.send("window",["op":"key","text":"b","frame":3,"grant":version-1])
+    b.send("window",["op":"down","x":0.5,"y":0.3,"grant":version,"frame":900])
+    b.send("window",action)
+    b.send("window",["op":"drag","x":0.63,"y":0.7,"frame":3,"grant":version])
+    b.send("window",["op":"up","x":0.63,"y":0.7,"frame":3,"grant":version])
+    b.send("window",["op":"key","text":"🦊","frame":3,"grant":version])
+    wait("click drag release and one text edit"){edits.count==4}
+    check(edits==[b.id,b.id,b.id,b.id],"other guests and invalid grants ignored")
+    var local=action
+    local["epoch"]=host.board.epoch;local["t"]="window"
+    host.local(local);check(edits.count==4,"preview initially read-only")
+    host.setPreview(true)
+    host.local(local);check(edits.last==0 && edits.count==5,"host preview independent of guest grant")
+    b.send("giveBack",["grant":version])
+    wait("guest relinquishes access"){!host.guestControlActive}
+    host.setControl(b.id,interactive:true)
+    b.send("window",action)
+    b.send("giveBack",["grant":version+2])
+    wait("second authorization has a new grant"){!host.guestControlActive}
+    check(edits.count==5 && resets.contains(b.id),"delayed input cannot cross grants")
+    host.setControl(b.id,interactive:true)
     host.surface("")
+    check(!host.previewEnabled && !host.guestControlActive && resets.contains(0),"shared window closes both input paths")
     host.surface("Another")
     wait("second share") { b.last("state")?.str("live") == "Another" }
     check(b.last("roster")?.num("control") == -1 && presses == 1, "share change revokes")

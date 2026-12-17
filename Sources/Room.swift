@@ -10,6 +10,10 @@ private final class Visitor {
     var code = ""
     var admitted = false
     var lastPress: TimeInterval = 0
+    var lastAsk: TimeInterval = 0
+    var lastWarning: TimeInterval = 0
+    var inputStart: TimeInterval = 0
+    var inputCount = 0
     var request: Message { ["id": id, "name": name, "code": code] }
     init(link: Link, id: Int) { self.link = link; self.id = id }
 }
@@ -18,6 +22,11 @@ final class HostRoom {
     let ip: String
     let board = Board()
     let demo: Bool
+    let online: Bool
+    var hasWaitingRequest: Bool { guests.values.contains { !$0.name.isEmpty && !$0.admitted } }
+    var onTicketUsed: (Int) -> Void = { _ in }
+    var onDepart: (Int) -> Void = { _ in }
+    var onRotate: () -> Void = {}
     private let listener: NWListener
     private let tls: RoomIdentity
     private var secret = randomBytes(24).token
@@ -32,19 +41,27 @@ final class HostRoom {
     private var currentFrame: Data?
     private var controlID = -1
     private var controlDeadline: TimeInterval = 0
+    private var fullControl = false
+    private var grantVersion = 0
+    private(set) var previewEnabled = false
+    var guestControlActive: Bool { controlID > 0 }
     private var stopped = false
     var sendUI: (Message) -> Void = { _ in }
     var onOpen: (Invitation) -> Void = { _ in }
     var onProblem: (String) -> Void = { _ in }
     var onPress: ([Double]) -> String? = { _ in "Presses are unavailable." }
+    var onWindowInput: (Int, WindowInput) -> String? = { _,_ in "Window interaction is unavailable." }
+    var onWindowReset: (Int) -> Void = { _ in }
     var onControlChange: (String?) -> Void = { _ in }
     var onOverlay: (Message) -> Void = { _ in }
     var onVirtualInput: ((Message) -> Void)?
     private var held = Set<Int>()
     private var lastVirtualAction = [Int:TimeInterval]()
 
-    init(ip: String, name: String, demo: Bool = false) throws {
+    init(ip: String, name: String, demo: Bool = false, online: Bool = false) throws {
+        if online && (ip != "127.0.0.1" || demo) { throw CocoaError(.featureUnsupported) }
         self.ip = ip
+        self.online = online
         self.demo = demo && ip == "127.0.0.1"
         members = [0: Member(id: 0, name: name, color: 0)]
         tls = try RoomIdentity()
@@ -66,7 +83,7 @@ final class HostRoom {
                 guard !self.running else { return }
                 self.running = true
                 guard let invitation = self.invitation else { return }
-                self.sendUI(["t": "self", "id": 0, "demo": self.demo])
+                self.sendUI(["t": "self", "id": 0, "demo": self.demo, "online": self.online])
                 self.sendUI(self.roster)
                 self.sendUI(self.board.snapshot)
                 self.updateRoom()
@@ -90,7 +107,7 @@ final class HostRoom {
         guard !stopped else { return }
         let now = Date.timeIntervalSinceReferenceDate
         if !running && now - startTime > 12 { onProblem("This network took too long to respond."); return }
-        if controlID >= 0 && now >= controlDeadline { setControl(nil) }
+        if controlID >= 0 && ProcessInfo.processInfo.systemUptime >= controlDeadline { setControl(nil) }
         board.expire(now)
         for id in Array(held) where now - (lastVirtualAction[id] ?? 0) > 20 {
             if let member=members[id] { releaseSeat(member) }
@@ -124,6 +141,10 @@ final class HostRoom {
                 let name = clean(m.str("name"), limit: 24)
                 guard !name.isEmpty else { link.close(); return }
                 v.name = name
+                if self.online {
+                    self.secret = randomBytes(24).token
+                    self.onTicketUsed(id)
+                }
                 v.code = String(Int.random(in: 100_000...999_999))
                 v.link.send(["t": "waiting", "code": v.code])
                 if self.demo && self.members.count == 1 { self.admit(id) }
@@ -134,6 +155,16 @@ final class HostRoom {
                 switch m.str("t") {
                 case "ack": v.link.ack(m.num("id"))
                 case "press": self.press(m, visitor: v)
+                case "window": self.windowInput(m,visitor:v)
+                case "askControl":
+                    let now = Date.timeIntervalSinceReferenceDate
+                    if self.board.sharing, self.board.virtual.isEmpty, self.controlID < 0,
+                       m.num("epoch") == self.board.epoch, now-v.lastAsk > 25 {
+                        v.lastAsk = now
+                        self.sendUI(["t":"controlRequest","id":v.id,"name":v.name,"epoch":self.board.epoch])
+                    }
+                case "giveBack":
+                    if self.controlID == v.id && m.num("grant") == self.grantVersion { self.setControl(nil) }
                 case "vm": self.virtualEvent(m,from:member)
                 default: self.board.event(m, from: member)
                 }
@@ -157,7 +188,7 @@ final class HostRoom {
         }
         visitor.admitted = true
         members[id] = Member(id: id, name: visitor.name, color: color)
-        visitor.link.send(["t": "self", "id": id, "demo": demo])
+        visitor.link.send(["t": "self", "id": id, "demo": demo, "online": online])
         publish(roster)
         visitor.link.send(board.snapshot)
         if let currentFrame { visitor.link.frame(currentFrame, id: frameID) }
@@ -172,6 +203,7 @@ final class HostRoom {
 
     private func drop(_ id: Int) {
         guard let guest = guests.removeValue(forKey: id), !stopped else { return }
+        onDepart(id)
         if guest.admitted {
             if let member=members[id] { releaseSeat(member) }
             members[id] = nil
@@ -184,6 +216,7 @@ final class HostRoom {
 
     func rotate() {
         secret = randomBytes(24).token
+        onRotate()
         for guest in Array(guests.values) where !guest.admitted { guest.link.close() }
         updateRoom()
     }
@@ -192,30 +225,78 @@ final class HostRoom {
         guard running else { return }
         let requests = guests.values.filter { !$0.admitted && !$0.name.isEmpty }
             .sorted { $0.id < $1.id }.map(\.request)
-        sendUI(["t": "room", "requests": requests, "ip": ip])
+        sendUI(["t": "room", "requests": requests, "ip": ip, "online": online])
     }
 
     private var roster: Message {
         ["t": "roster", "users": members.values.sorted { $0.id < $1.id }.map(\.info),
-         "control": controlID, "seconds": max(0, Int(ceil(controlDeadline - Date.timeIntervalSinceReferenceDate)))]
+         "control": controlID, "seconds": max(0, Int(ceil(controlDeadline - ProcessInfo.processInfo.systemUptime))),
+         "interactive":fullControl, "grant":grantVersion]
     }
 
-    func setControl(_ id: Int?) {
+    func setControl(_ id: Int?, interactive: Bool = false) {
+        if controlID>0 {onWindowReset(controlID)}
+        grantVersion += 1
         if let id, id > 0, members[id] != nil, board.sharing, board.virtual.isEmpty {
             controlID = id
-            controlDeadline = Date.timeIntervalSinceReferenceDate + 60
+            controlDeadline = ProcessInfo.processInfo.systemUptime + 60
+            fullControl = interactive
         } else {
             controlID = -1
             controlDeadline = 0
+            fullControl = false
         }
         onControlChange(members[controlID]?.name)
         publish(roster)
     }
 
+    func setPreview(_ enabled: Bool) {
+        if previewEnabled {onWindowReset(0)}
+        previewEnabled = enabled && board.sharing && board.virtual.isEmpty && !stopped
+        sendUI(["t":"preview","active":previewEnabled])
+    }
+
+    // Only locally generated UI messages can enable the host preview or
+    // grant a visitor control. All guest operations recheck the exact grant,
+    // share generation and the frame last sent to that visitor.
+    private func windowInput(_ m:Message,visitor:Visitor?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let id = visitor?.id ?? 0
+        guard !stopped, board.sharing, board.virtual.isEmpty, currentFrame != nil,
+              m.num("epoch")==board.epoch else{return}
+        if let v=visitor {
+            guard v.admitted, fullControl, id==controlID, m.num("grant")==grantVersion, now<controlDeadline else{return}
+            if now-v.inputStart >= 1 {v.inputStart=now;v.inputCount=0}
+            v.inputCount += 1
+            if v.inputCount>95 {setControl(nil);return}
+        } else if !previewEnabled {return}
+        guard let action=WindowInput.parse(m) else{onWindowReset(id);return}
+        if case .reset = action {onWindowReset(id);return}
+        let frame=m.num("frame")
+        func warn(_ reason:String){
+            if let v=visitor {
+                if now-v.lastWarning<1 {return}
+                v.lastWarning=now
+            }
+            direct(id,["t":"notice","text":reason])
+        }
+        guard frame>0, frame<=frameID, frameID-frame<=6, visitor?.link.hasShown(frame) ?? true else{
+            onWindowReset(id)
+            warn("The window changed. Click again after it updates.")
+            return
+        }
+        if let reason=onWindowInput(id,action) {warn(reason)}
+        if let p=m.point, let member=members[id] {
+            board.event(["t":"cursor","x":p[0],"y":p[1],"epoch":board.epoch,
+                         "down":["down","drag"].contains(m.str("op"))],from:member)
+        }
+    }
+
     private func press(_ m: Message, visitor: Visitor) {
-        let now = Date.timeIntervalSinceReferenceDate
+        let now = ProcessInfo.processInfo.systemUptime
         let id = visitor.id
-        guard board.sharing, m.num("epoch") == board.epoch,
+        guard board.sharing, !fullControl, board.virtual.isEmpty, m.num("epoch") == board.epoch,
+              (m["grant"]==nil || m.num("grant")==grantVersion),
               controlID == id, now < controlDeadline, let p = m.point,
               now - visitor.lastPress >= 0.35 else { return }
         visitor.lastPress = now
@@ -229,6 +310,7 @@ final class HostRoom {
 
     func surface(_ name: String, aspect: Double = 16.0/9.0, virtual mode:String = "") {
         setControl(nil)
+        if previewEnabled {setPreview(false)}
         held.removeAll()
         lastVirtualAction.removeAll()
         currentFrame = nil
@@ -248,7 +330,8 @@ final class HostRoom {
 
     func local(_ m: Message) {
         guard let me=members[0] else{return}
-        if m.str("t")=="vm" {virtualEvent(m,from:me)}
+        if m.str("t")=="window" {windowInput(m,visitor:nil)}
+        else if m.str("t")=="vm" {virtualEvent(m,from:me)}
         else {board.event(m, from: me)}
     }
 
@@ -311,6 +394,9 @@ final class HostRoom {
     }
 
     func stop() {
+        if stopped {return}
+        if controlID>0 {onWindowReset(controlID)}
+        if previewEnabled {onWindowReset(0)}
         stopped = true
         running = false
         timer?.invalidate()

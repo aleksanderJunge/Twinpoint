@@ -109,6 +109,56 @@ class PortableTest {
             _=try await js("document.querySelector('#leave').click()")
             try await wait("disconnect \(i)"){host.members.count==1}
         }
+        if CommandLine.arguments.count>2 {
+            let remote=try HostRoom(ip:"127.0.0.1",name:"Host",online:true)
+            let internet=InternetRoom()
+            defer {internet.stop();remote.stop()}
+            var admission:Message?
+            remote.sendUI={m in if let pending=m["requests"] as? [Message]{admission=pending.first}}
+            remote.onOpen={ [weak remote] _ in if let remote {internet.host(remote,ipv6Only:false)} }
+            remote.start()
+            try await wait("Internet test room"){internet.invitation != nil}
+            guard let offer=internet.invitation else{throw Problem.client}
+            _=try await js("""
+                Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.testReply=text}}});
+                true
+                """)
+            browser.callAsyncJavaScript("""
+                document.querySelector('#code').value=ticket;
+                document.querySelector('#start').click()
+                """,arguments:["ticket":offer],in:nil,in:.page,completionHandler:nil)
+            try await wait("portable return code"){try await js("!document.getElementById('returnCode').hidden")}
+            _=try await js("document.getElementById('copyReply').click()")
+            try await wait("copy guest response"){try await js("!!window.testReply")}
+            guard let response=try await browser.evaluateJavaScript("window.testReply") as? String else{throw Problem.client}
+            internet.answer(response)
+            try await wait("portable request over QUIC and TLS"){
+                guard let admission else{return false}
+                return try await js("document.querySelector('#verify').textContent === '"+admission.str("code")+"'")
+            }
+            remote.admit(admission!.num("id"))
+            try await wait("portable direct board"){try await js("document.querySelectorAll('.card').length===2")}
+            var actions=0
+            remote.onWindowInput={_,_ in actions+=1;return nil}
+            remote.surface("Example")
+            remote.frame(rep.representation(using:.jpeg,properties:[:])!)
+            try await wait("Mac window displayed in browser"){try await js("!document.querySelector('#winBar').hidden && !document.querySelector('#video').hidden")}
+            guard let id=remote.members.keys.first(where:{$0 != 0}) else{throw Problem.client}
+            remote.setControl(id,interactive:true)
+            try await wait("authorized hand in browser"){try await js("document.querySelector('#stage').dataset.tool==='press'")}
+            _=try await js("""
+            (()=>{
+                const s=document.querySelector('#stage'),r=s.getBoundingClientRect();
+                for(const k of ['pointerdown','pointerup'])s.dispatchEvent(new PointerEvent(k,{clientX:r.left+r.width*.54,clientY:r.top+r.height*.4,pointerId:2}));
+                window.dispatchEvent(new KeyboardEvent('keydown',{key:'b',bubbles:true,cancelable:true}))
+            })()
+            """)
+            try await wait("portable authorized click and typing"){actions==3}
+            _=try await js("document.querySelector('#giveBack').click()")
+            try await wait("portable guest gives back access"){!remote.guestControlActive}
+            _=try await js("document.querySelector('#leave').click()")
+            try await wait("direct portable teardown"){remote.members.count==1}
+        }
         _=try await js("document.querySelector('#demo').nextElementSibling.click()")
         try await wait("exit"){!runner.isRunning}
         print("PORTABLE TESTS PASSED")

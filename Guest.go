@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aleksanderJunge/Twinpoint/internal/direct"
 )
 
 //go:embed Resources/UI/index.html Resources/UI/style.css Resources/UI/app.js Resources/portable.js
@@ -51,10 +53,10 @@ func parseInvite(text string) (invite, bool) {
 	return invite{net.JoinHostPort(m[1], m[2]), m[3], m[4]}, true
 }
 
-func (i invite) dial(ctx context.Context) (net.Conn, error) {
+func (i invite) tlsConfig() *tls.Config {
 	// No public CA is involved. VerifyConnection runs inside the TLS
 	// handshake before the guest sends the name, token, or any other data.
-	config := &tls.Config{
+	return &tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true, // replaced with mandatory exact pin below
 		VerifyConnection: func(cs tls.ConnectionState) error {
@@ -69,8 +71,44 @@ func (i invite) dial(ctx context.Context) (net.Conn, error) {
 			return nil
 		},
 	}
-	dialer := tls.Dialer{Config: config, NetDialer: &net.Dialer{Timeout: 9 * time.Second}}
+}
+
+func (i invite) dial(ctx context.Context) (net.Conn, error) {
+	dialer := tls.Dialer{Config: i.tlsConfig(), NetDialer: &net.Dialer{Timeout: 9 * time.Second}}
 	return dialer.DialContext(ctx, "tcp4", i.addr)
+}
+
+type attempt struct {
+	id      string
+	code    string
+	expires int64
+	cancel  context.CancelFunc
+}
+
+func (s *portal) pair(ctx context.Context, a *attempt, code string) (net.Conn, invite, error) {
+	stream, keys, err := direct.Connect(ctx, code, func(reply string, expires int64) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.pending == a {
+			a.code, a.expires = reply, expires
+		}
+	})
+	if err != nil {
+		switch err {
+		case direct.ErrInvite, direct.ErrExpired, direct.ErrIPv6, direct.ErrDiscovery, direct.ErrAuth:
+			return nil, invite{}, err
+		}
+		return nil, invite{}, direct.ErrRoute
+	}
+	inv := invite{fingerprint: keys.Pin, secret: keys.Secret}
+	c := tls.Client(stream, inv.tlsConfig())
+	handshake, stop := context.WithTimeout(ctx, 9*time.Second)
+	defer stop()
+	if err = c.HandshakeContext(handshake); err != nil {
+		stream.Close()
+		return nil, invite{}, direct.ErrAuth
+	}
+	return c, inv, nil
 }
 
 type peer struct {
@@ -118,6 +156,7 @@ type portal struct {
 	host, token string
 	mu          sync.Mutex
 	active      *peer
+	pending     *attempt
 	last        time.Time
 	shutdown    chan struct{}
 	once        sync.Once
@@ -218,19 +257,43 @@ func (s *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 65536)
 	switch r.URL.Path {
+	case "/pair", "/cancel-pair":
+		s.mu.Lock()
+		a := s.pending
+		if a == nil || a.id != r.Header.Get("X-Attempt") {
+			s.mu.Unlock()
+			w.WriteHeader(204)
+			return
+		}
+		if r.URL.Path == "/cancel-pair" {
+			a.cancel()
+			s.mu.Unlock()
+			w.WriteHeader(204)
+			return
+		}
+		code, expires := a.code, a.expires
+		s.mu.Unlock()
+		if code == "" {
+			w.WriteHeader(204)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"code": code, "expires": expires})
 	case "/ping":
 		w.WriteHeader(204)
 	case "/quit":
 		w.WriteHeader(204)
 		s.close()
 	case "/join":
-		var req struct{ Name, Invite string }
+		var req struct{ Name, Invite, Attempt string }
 		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Name) > 128 {
 			http.Error(w, "Check your name and invite.", 400)
 			return
 		}
+		req.Invite = strings.TrimSpace(req.Invite)
 		inv, ok := parseInvite(req.Invite)
-		if !ok {
+		online := strings.HasPrefix(req.Invite, direct.Prefix)
+		if !ok && !online {
 			http.Error(w, "Paste the complete private invite from the host.", 400)
 			return
 		}
@@ -238,10 +301,47 @@ func (s *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Another tab is connected.", 409)
 			return
 		}
-		conn, err := inv.dial(r.Context())
-		if err != nil {
-			http.Error(w, "Check the invite, network, and host address.", 502)
-			return
+		var conn net.Conn
+		var err error
+		var joining *attempt
+		if online {
+			if len(req.Attempt) != 32 || req.Attempt != r.Header.Get("X-Attempt") {
+				http.Error(w, "Try joining again.", 400)
+				return
+			}
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			joining = &attempt{id: req.Attempt, cancel: cancel}
+			s.mu.Lock()
+			if s.pending != nil || s.active != nil {
+				s.mu.Unlock()
+				http.Error(w, "Another connection is in progress.", 409)
+				return
+			}
+			s.pending = joining
+			s.mu.Unlock()
+			defer func() {
+				s.mu.Lock()
+				if s.pending == joining {
+					s.pending = nil
+				}
+				s.mu.Unlock()
+			}()
+			conn, inv, err = s.pair(ctx, joining, req.Invite)
+			if err != nil {
+				http.Error(w, err.Error(), 502)
+				return
+			}
+			if ctx.Err() != nil {
+				conn.Close()
+				return
+			}
+		} else {
+			conn, err = inv.dial(r.Context())
+			if err != nil {
+				http.Error(w, "Check the invite, network, and host address.", 502)
+				return
+			}
 		}
 		sid := make([]byte, 18)
 		if _, err = rand.Read(sid); err != nil {
@@ -251,7 +351,7 @@ func (s *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p := &peer{conn: conn, id: base64.RawURLEncoding.EncodeToString(sid), incoming: make(chan []byte, 128), polled: time.Now()}
 		s.mu.Lock()
-		if s.active != nil {
+		if s.active != nil || s.pending != joining || r.Context().Err() != nil {
 			s.mu.Unlock()
 			conn.Close()
 			http.Error(w, "Already connected.", 409)
@@ -362,7 +462,7 @@ func main() {
 				s.active.conn.Close()
 				s.active = nil
 			}
-			idle := s.active == nil && time.Since(s.last) > 3*time.Minute
+			idle := s.active == nil && s.pending == nil && time.Since(s.last) > 3*time.Minute
 			s.mu.Unlock()
 			if idle {
 				s.close()
