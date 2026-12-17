@@ -87,7 +87,10 @@ with (out/"SHA256SUMS.txt").open("w") as sums:
             if archive.testzip() is not None:
                 raise ValueError("Bad zip file")
             for item in archive.infolist():
-                if item.filename.endswith(("/MacOS/Twinpoint","/MacOS/WindowLab","/Helpers/TwinpointLink",".sh")) or item.filename=="Twinpoint-Guest":
+                # Alpine sources include non-executable scripts used as data
+                # by the distribution build. Only check our own entry points.
+                script = item.filename in {"Twinpoint/"+s for s in ("build.sh","prepare-guest.sh","test.sh","verify.sh")}
+                if script or item.filename.endswith(("/MacOS/Twinpoint","/MacOS/WindowLab","/Helpers/TwinpointLink")) or item.filename=="Twinpoint-Guest":
                     if (item.external_attr>>16)&0o111==0:
                         raise ValueError("Missing executable bits on "+item.filename)
         digest=hashlib.sha256()
