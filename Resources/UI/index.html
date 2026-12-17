@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>Twinpoint</title>
+<link rel="stylesheet" href="style.css">
+<script src="bridge.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<svg id="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="mark" viewBox="0 0 36 36">
+    <path fill="#087f72" d="M1 3Q0 0 3 1L26 10Q29 11 26 12L15 16L10 28Q9 30 8 27Z"/>
+    <path fill="#de5a34" d="M35 33Q36 36 33 35L12 27L17 18L28 14Z"/>
+  </symbol>
+  <symbol id="pointer" viewBox="0 0 31 32"><path d="M2.1 3.1Q1.3.7 3.8 1.7L28 12.3Q30 13.2 27.9 14L16.5 17.4L11.3 29Q10.5 31 9.5 29Z" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" fill="currentColor"/></symbol>
+  <symbol id="flower" viewBox="-100 -100 200 200">
+    <g fill="none" stroke="currentColor" stroke-width="5.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M-16-24C-92-70-99-4-34 2C-119 17-72 83-21 27C-54 99 19 100 9 33C48 105 88 43 32 15C110 14 83-57 25-19C77-89 2-106-4-30C-15-113-73-72-16-24Z"/>
+      <path d="M-24 5C-32-25 16-38 24-5C33 29-15 38-24 5Z" fill="#ffe49a"/>
+      <path d="M-11 1L-10-3M6-3L6-7M-9 10Q3 19 14 5" stroke-width="4"/>
+    </g>
+  </symbol>
+  <symbol id="loop" viewBox="0 0 190 110">
+    <path d="M7 84C21 21 84 6 89 42C93 86 29 79 62 44C91 14 146 27 175 84M141 76L176 87L179 54" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+<main id="home" hidden>
+  <section class="cover dots">
+    <div class="intro">
+      <div class="brand"><svg><use href="#mark"/></svg>Twinpoint</div>
+      <h1>One window.<br>Two cursors<span>.</span></h1>
+      <p>Run a shared app or sketch on a board.<br>Everyone gets their own cursor.</p>
+      <div class="art" aria-hidden="true">
+        <div class="paper sky"><svg><use href="#loop"/></svg></div>
+        <div class="paper yellow"><svg><use href="#flower"/></svg></div>
+        <div class="cursor a"><svg><use href="#pointer"/></svg><b>You</b></div>
+        <div class="cursor b"><svg><use href="#pointer"/></svg><b>Sam</b></div>
+        <svg class="spark" viewBox="0 0 56 52"><path d="M30 32L12 7M39 26L42 3M22 40L3 36" fill="none" stroke="currentColor" stroke-width="4.7" stroke-linecap="round"/></svg>
+      </div>
+    </div>
+  </section>
+  <section class="access">
+    <div class="formWrap">
+      <div class="brand compact"><svg><use href="#mark"/></svg>Twinpoint</div>
+      <h2 id="welcome">Start a session</h2>
+      <div class="tabs" id="tabs">
+        <button id="hostTab" class="on"><i data-i="host"></i>Host</button>
+        <button id="joinTab"><i data-i="join"></i>Join</button>
+      </div>
+      <form id="accessForm" autocomplete="off">
+        <label for="name">Your name</label>
+        <div class="field"><i data-i="user"></i><input id="name" placeholder="Host" maxlength="24" spellcheck="false"></div>
+        <div id="hosting">
+          <label for="network">Host on <button type="button" title="Refresh network addresses" id="refresh" class="icon"><i data-i="refresh"></i></button></label>
+          <div class="field"><i data-i="network"></i><select id="network"></select><i data-i="down"></i></div>
+          <p id="networkHint" class="hint"></p>
+        </div>
+        <div id="joining" hidden>
+          <label for="code">Private invite</label>
+          <div class="field"><i data-i="link"></i><input id="code" type="password" spellcheck="false" autocomplete="off" placeholder="Paste a Twinpoint invite"></div>
+          <p class="hint">The host will see your name and a code to verify.</p>
+        </div>
+        <button class="primary start" id="start"><span>Open room</span><i data-i="right"></i></button>
+      </form>
+      <button class="secondary" id="demo"><i data-i="demo"></i>Try two windows on this Mac</button>
+      <div class="privacy"><i data-i="lock"></i>Encrypted connection &nbsp;·&nbsp; No audio</div>
+    </div>
+  </section>
+</main>
+<main id="wait" hidden>
+  <div class="spinner"></div><h2 id="waitTitle">Opening room…</h2>
+  <div id="verify"></div><p id="waitInfo"></p><button id="cancel" class="secondary">Cancel</button>
+</main>
+<main id="room" hidden>
+  <header>
+    <div class="roomTitle"><svg class="brandMark"><use href="#mark"/></svg><b id="title">Board</b><span id="demoLabel" class="tag" hidden>Demo</span></div>
+    <div class="right">
+      <button id="people" class="people" title="People in this room" aria-label="People in this room"></button>
+      <button id="invite" class="secondary" title="Invite someone"><i data-i="invite"></i><span>Invite</span></button>
+      <button id="virtual" hidden class="primary" title="Run an app in a virtual desk"><i data-i="cube"></i><span>Virtual desk</span></button>
+      <button id="share" class="primary" title="Share a window"><i data-i="host"></i><span>Share window</span></button>
+      <button id="stop" hidden class="danger"><i data-i="stop"></i>Stop sharing</button>
+      <button id="leave" class="icon" title="Leave the room"><i data-i="exit"></i></button>
+    </div>
+  </header>
+  <div id="vmBar" hidden>
+    <span class="vmOS"><i data-i="cube"></i>Linux</span>
+    <span id="vmHint">Click inside to type</span>
+    <span class="vmActions"><button id="vmSave" hidden>Save PNG</button><button id="vmHelp" title="Virtual desk controls">Controls</button></span>
+  </div>
+  <div id="demoHelp" hidden><b>Sam’s cursor</b> &nbsp; Use the arrow keys. Hold Space to drag a note or draw.</div>
+  <div id="grantBar" hidden><span></span><button id="revoke">Revoke</button></div>
+  <div id="workspace">
+    <div id="stage" class="dots" tabindex="0" aria-label="Shared surface">
+      <div id="opening" hidden>Waiting for the window…</div>
+      <img id="video" hidden alt="Shared app window" draggable="false">
+      <div id="cards"></div>
+      <canvas id="ink"></canvas>
+      <div id="pointers"></div>
+    </div>
+    <section id="request" class="floating" hidden>
+      <div><strong></strong><small></small></div>
+      <button class="secondary" id="decline">Decline</button><button class="primary" id="accept">Admit</button>
+    </section>
+    <section id="tray" class="floating" hidden>
+      <div class="trayHead"><div><b>Share one window</b><p>Click an app or drag it onto the board, then confirm the window in macOS.</p></div>
+      <button title="Close" class="icon" id="closeTray"><i data-i="close"></i></button></div>
+      <div id="appList"></div>
+      <button id="choose" class="secondary"><i data-i="host"></i>Choose any window…</button>
+    </section>
+  </div>
+  <footer>
+    <div id="status"><span class="online"></span><span id="statusLabel"></span></div>
+    <div class="toolbar">
+      <button class="tool" data-tool="point" title="Point and move (V)"><i data-i="cursor"></i></button>
+      <button class="tool" data-tool="pen" title="Draw (P)"><i data-i="pen"></i></button>
+      <button class="tool" data-tool="note" title="Add a note (N)"><i data-i="note"></i></button>
+      <button class="tool" data-tool="ping" title="Ping (L)"><i data-i="ping"></i></button>
+      <button class="tool" data-tool="press" hidden title="Press supported controls (C)"><i data-i="press"></i></button>
+      <div class="divider"></div>
+      <button class="tool" id="undo" title="Undo my last stroke (⌘Z)"><i data-i="undo"></i></button>
+      <button class="tool" id="options" title="Board options"><i data-i="more"></i></button>
+    </div>
+    <div id="tip"></div>
+  </footer>
+</main>
+<dialog id="modal">
+  <div class="dialogTop"><h2 id="dialogTitle"></h2><button class="icon" id="dismiss" title="Close"><i data-i="close"></i></button></div>
+  <div id="content"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

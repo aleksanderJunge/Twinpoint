@@ -1,0 +1,11 @@
+.DS_Store
+/build/
+/Virtual/system/
+/Guest
+/Twinpoint-Guest
+/Twinpoint-Guest.exe
+*.app/
+__pycache__/
+*.py[cod]
+.env
+.env.*

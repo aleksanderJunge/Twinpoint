@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Twinpoint</string>
+<key>CFBundleDisplayName</key><string>Twinpoint</string>
+<key>CFBundleIdentifier</key><string>local.twinpoint.vm</string>
+<key>CFBundleExecutable</key><string>Twinpoint</string>
+<key>CFBundleIconFile</key><string>Twinpoint</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>LSMinimumSystemVersion</key><string>15.2</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Connect directly to the Twinpoint room you opened or joined on this network.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Show the one window you choose to participants you admit, without audio.</string>
+<key>NSHumanReadableCopyright</key><string>Twinpoint · Local collaboration prototype</string>
+</dict></plist>

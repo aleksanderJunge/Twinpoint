@@ -1,0 +1,384 @@
+import Foundation
+import Network
+import CryptoKit
+
+private final class Visitor {
+    let link: Link
+    let id: Int
+    let created = Date.timeIntervalSinceReferenceDate
+    var name = ""
+    var code = ""
+    var admitted = false
+    var lastPress: TimeInterval = 0
+    var request: Message { ["id": id, "name": name, "code": code] }
+    init(link: Link, id: Int) { self.link = link; self.id = id }
+}
+
+final class HostRoom {
+    let ip: String
+    let board = Board()
+    let demo: Bool
+    private let listener: NWListener
+    private let tls: RoomIdentity
+    private var secret = randomBytes(24).token
+    private var guests = [Int: Visitor]()
+    private var serial = 0
+    private(set) var members: [Int: Member]
+    private(set) var running = false
+    private var timer: Timer?
+    private var startTime = Date.timeIntervalSinceReferenceDate
+    private var lastBeat = 0.0
+    private var frameID = 0
+    private var currentFrame: Data?
+    private var controlID = -1
+    private var controlDeadline: TimeInterval = 0
+    private var stopped = false
+    var sendUI: (Message) -> Void = { _ in }
+    var onOpen: (Invitation) -> Void = { _ in }
+    var onProblem: (String) -> Void = { _ in }
+    var onPress: ([Double]) -> String? = { _ in "Presses are unavailable." }
+    var onControlChange: (String?) -> Void = { _ in }
+    var onOverlay: (Message) -> Void = { _ in }
+    var onVirtualInput: ((Message) -> Void)?
+    private var held = Set<Int>()
+    private var lastVirtualAction = [Int:TimeInterval]()
+
+    init(ip: String, name: String, demo: Bool = false) throws {
+        self.ip = ip
+        self.demo = demo && ip == "127.0.0.1"
+        members = [0: Member(id: 0, name: name, color: 0)]
+        tls = try RoomIdentity()
+        listener = try NWListener(using: tls.hostParameters(ip: ip))
+        board.broadcast = { [weak self] m in self?.publish(m) }
+        board.direct = { [weak self] id, m in self?.direct(id, m) }
+    }
+
+    var invitation: Invitation? {
+        guard running, let port = listener.port?.rawValue else { return nil }
+        return Invitation(ip: ip, port: port, pin: tls.pin, secret: secret)
+    }
+
+    func start() {
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self, !self.stopped else { return }
+            switch state {
+            case .ready:
+                guard !self.running else { return }
+                self.running = true
+                guard let invitation = self.invitation else { return }
+                self.sendUI(["t": "self", "id": 0, "demo": self.demo])
+                self.sendUI(self.roster)
+                self.sendUI(self.board.snapshot)
+                self.updateRoom()
+                self.onOpen(invitation)
+            case .failed, .cancelled:
+                self.onProblem("Couldn’t open this address. Check your network or choose another interface.")
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] conn in
+            guard let self, !self.stopped, self.guests.count < 12 else { conn.cancel(); return }
+            self.connect(conn)
+        }
+        listener.start(queue: .main)
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func tick() {
+        guard !stopped else { return }
+        let now = Date.timeIntervalSinceReferenceDate
+        if !running && now - startTime > 12 { onProblem("This network took too long to respond."); return }
+        if controlID >= 0 && now >= controlDeadline { setControl(nil) }
+        board.expire(now)
+        for id in Array(held) where now - (lastVirtualAction[id] ?? 0) > 20 {
+            if let member=members[id] { releaseSeat(member) }
+        }
+        for visitor in Array(guests.values) {
+            let age = now - visitor.created
+            if (visitor.name.isEmpty && age > 10) || (!visitor.admitted && age > 95)
+                || now - visitor.link.lastRead > 23 { visitor.link.close() }
+        }
+        if now - lastBeat > 4 {
+            for v in guests.values where !v.name.isEmpty { v.link.send(["t": "beat"]) }
+            lastBeat = now
+        }
+    }
+
+    private func connect(_ connection: NWConnection) {
+        serial += 1
+        let id = serial
+        let link = Link(connection)
+        let visitor = Visitor(link: link, id: id)
+        guests[id] = visitor
+        link.onMessage = { [weak self, weak visitor] m in
+            guard let self, let v = visitor else { return }
+            if v.name.isEmpty {
+                guard m.str("t") == "hello", m.num("v") == 1,
+                      m.str("secret").utf8.count == 32,
+                      self.validSecret(m.str("secret")), self.members.count < 6 else {
+                    link.close()
+                    return
+                }
+                let name = clean(m.str("name"), limit: 24)
+                guard !name.isEmpty else { link.close(); return }
+                v.name = name
+                v.code = String(Int.random(in: 100_000...999_999))
+                v.link.send(["t": "waiting", "code": v.code])
+                if self.demo && self.members.count == 1 { self.admit(id) }
+                else { self.updateRoom() }
+            } else if m.str("t") == "beat" {
+                return
+            } else if let member = self.members[id], v.admitted {
+                switch m.str("t") {
+                case "ack": v.link.ack(m.num("id"))
+                case "press": self.press(m, visitor: v)
+                case "vm": self.virtualEvent(m,from:member)
+                default: self.board.event(m, from: member)
+                }
+            } else { v.link.close() }
+        }
+        link.onClose = { [weak self] _ in self?.drop(id) }
+        link.start()
+    }
+
+    private func validSecret(_ value: String) -> Bool {
+        let key = SymmetricKey(data: Data(secret.utf8))
+        let tag = HMAC<SHA256>.authenticationCode(for: Data(secret.utf8), using: key)
+        return HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: Data(value.utf8), using: key)
+    }
+
+    func admit(_ id: Int) {
+        guard let visitor = guests[id], !visitor.admitted, !visitor.name.isEmpty else { return }
+        guard let color = (1...5).first(where: { c in !members.values.contains { $0.color == c } }) else {
+            visitor.link.close()
+            return
+        }
+        visitor.admitted = true
+        members[id] = Member(id: id, name: visitor.name, color: color)
+        visitor.link.send(["t": "self", "id": id, "demo": demo])
+        publish(roster)
+        visitor.link.send(board.snapshot)
+        if let currentFrame { visitor.link.frame(currentFrame, id: frameID) }
+        updateRoom()
+    }
+
+    func remove(_ id: Int) {
+        let active = guests[id]?.admitted == true
+        guests[id]?.link.close()
+        if active { rotate() }
+    }
+
+    private func drop(_ id: Int) {
+        guard let guest = guests.removeValue(forKey: id), !stopped else { return }
+        if guest.admitted {
+            if let member=members[id] { releaseSeat(member) }
+            members[id] = nil
+            board.removePeer(id)
+            if controlID == id { setControl(nil) }
+            publish(roster)
+        }
+        if !guest.name.isEmpty { updateRoom() }
+    }
+
+    func rotate() {
+        secret = randomBytes(24).token
+        for guest in Array(guests.values) where !guest.admitted { guest.link.close() }
+        updateRoom()
+    }
+
+    private func updateRoom() {
+        guard running else { return }
+        let requests = guests.values.filter { !$0.admitted && !$0.name.isEmpty }
+            .sorted { $0.id < $1.id }.map(\.request)
+        sendUI(["t": "room", "requests": requests, "ip": ip])
+    }
+
+    private var roster: Message {
+        ["t": "roster", "users": members.values.sorted { $0.id < $1.id }.map(\.info),
+         "control": controlID, "seconds": max(0, Int(ceil(controlDeadline - Date.timeIntervalSinceReferenceDate)))]
+    }
+
+    func setControl(_ id: Int?) {
+        if let id, id > 0, members[id] != nil, board.sharing, board.virtual.isEmpty {
+            controlID = id
+            controlDeadline = Date.timeIntervalSinceReferenceDate + 60
+        } else {
+            controlID = -1
+            controlDeadline = 0
+        }
+        onControlChange(members[controlID]?.name)
+        publish(roster)
+    }
+
+    private func press(_ m: Message, visitor: Visitor) {
+        let now = Date.timeIntervalSinceReferenceDate
+        let id = visitor.id
+        guard board.sharing, m.num("epoch") == board.epoch,
+              controlID == id, now < controlDeadline, let p = m.point,
+              now - visitor.lastPress >= 0.35 else { return }
+        visitor.lastPress = now
+        guard visitor.link.hasShown(m.num("frame")), frameID - m.num("frame") <= 4 else {
+            direct(id, ["t": "notice", "text": "The window changed. Try again."])
+            return
+        }
+        if let reason = onPress(p) { direct(id, ["t": "notice", "text": reason]) }
+        else { board.event(["t": "ping", "epoch": board.epoch, "x": p[0], "y": p[1]], from: members[id]!) }
+    }
+
+    func surface(_ name: String, aspect: Double = 16.0/9.0, virtual mode:String = "") {
+        setControl(nil)
+        held.removeAll()
+        lastVirtualAction.removeAll()
+        currentFrame = nil
+        guests.values.forEach { $0.link.resetFrames() }
+        board.switchSurface(name, aspect: aspect, virtual: mode)
+    }
+
+    func frame(_ jpeg: Data) {
+        guard board.sharing, jpeg.count < 2_900_000 else { return }
+        frameID += 1
+        let packet: Message = ["t": "frame", "epoch": board.epoch, "id": frameID, "image": jpeg.base64EncodedString()]
+        sendUI(packet)
+        guard let data = json(packet) else { return }
+        currentFrame = data
+        for v in guests.values where v.admitted { v.link.frame(data, id: frameID) }
+    }
+
+    func local(_ m: Message) {
+        guard let me=members[0] else{return}
+        if m.str("t")=="vm" {virtualEvent(m,from:me)}
+        else {board.event(m, from: me)}
+    }
+
+    private func releaseSeat(_ member: Member) {
+        held.remove(member.id)
+        lastVirtualAction[member.id]=nil
+        if !board.virtual.isEmpty {onVirtualInput?(["op":"reset","s":member.color])}
+    }
+
+    // Only this allowlist is exposed to admitted clients. Never forward the
+    // incoming dictionary, a caller-supplied seat, program data or VM controls.
+    private func virtualEvent(_ m:Message,from member:Member) {
+        guard !stopped, !board.virtual.isEmpty, currentFrame != nil,
+              m.num("epoch")==board.epoch, let forward=onVirtualInput else{return}
+        let op=m.str("op")
+        var out:Message=["s":member.color,"op":op]
+        switch op {
+        case "down","up","move","wheel":
+            guard let point=m.point else{return}
+            out["x"]=min(1151,Int(point[0]*1152))
+            out["y"]=min(719,Int(point[1]*720))
+            if op=="down" {
+                if held.contains(member.id){releaseSeat(member)}
+                held.insert(member.id)
+            }
+            if op=="up" && held.remove(member.id)==nil{return}
+            if op=="wheel"{out["dir"]=m.num("dir")==1 ? 1 : -1}
+            board.event(["t":"cursor","epoch":board.epoch,"x":point[0],"y":point[1],"down":held.contains(member.id)],from:member)
+        case "key":
+            let key=m.str("k")
+            if key.isEmpty {
+                let text=m.str("text")
+                guard !text.isEmpty,text.utf8.count<=96,text.unicodeScalars.count<=24,
+                      text.unicodeScalars.allSatisfy({$0.value>=32 && !CharacterSet.controlCharacters.contains($0)}) else{return}
+                out["text"]=text
+            } else {
+                guard ["All","BackSpace","Return","Tab","Escape","Left","Right","Up","Down","Home","End","Delete"].contains(key) else{return}
+                out["k"]=key
+                out["shift"]=m.flag("shift")
+            }
+        case "reset":releaseSeat(member);return
+        default:return
+        }
+        lastVirtualAction[member.id]=Date.timeIntervalSinceReferenceDate
+        forward(out)
+    }
+
+    private func publish(_ m: Message) {
+        if stopped { return }
+        if board.sharing && board.virtual.isEmpty { onOverlay(m) }
+        let skip = ["cursor", "gone"].contains(m.str("t")) ? m.num("user") : -1
+        if skip != 0 { sendUI(m) }
+        guard guests.count > 0, let data = json(m) else { return }
+        for v in guests.values where v.admitted && v.id != skip { v.link.send(data) }
+    }
+
+    private func direct(_ id: Int, _ m: Message) {
+        if id == 0 { sendUI(m) }
+        else if let v = guests[id], v.admitted { v.link.send(m) }
+    }
+
+    func stop() {
+        stopped = true
+        running = false
+        timer?.invalidate()
+        listener.cancel()
+        currentFrame = nil
+        for v in Array(guests.values) { v.link.close() }
+        guests = [:]
+    }
+
+    deinit { stop() }
+}
+
+final class GuestRoom {
+    private let link: Link
+    private var timer: Timer?
+    private var admitted = false
+    private var waiting = false
+    var sendUI: (Message) -> Void = { _ in }
+    var onEnd: (String) -> Void = { _ in }
+
+    init(invite: Invitation, name: String) {
+        let parameters = RoomIdentity.guestParameters(pin: invite.pin)
+        let connection = NWConnection(host: .init(invite.ip), port: NWEndpoint.Port(rawValue: invite.port)!, using: parameters)
+        link = Link(connection, incoming: 4_000_000)
+        link.onReady = { [weak self] in
+            self?.link.send(["t": "hello", "v": 1, "name": name, "secret": invite.secret])
+        }
+        link.onMessage = { [weak self] m in
+            guard let self else { return }
+            let t = m.str("t")
+            switch t {
+            case "beat": self.link.send(["t": "beat"]); return
+            case "waiting": self.waiting = true
+            case "self": self.admitted = true
+            case "roster", "state", "frame", "ink", "undo", "clearInk", "card", "delete", "gone",
+                 "cursor", "ping", "notice": guard self.admitted else { return }
+            default: return
+            }
+            self.sendUI(m)
+        }
+        link.onClose = { [weak self] _ in
+            guard let self else { return }
+            self.timer?.invalidate()
+            self.onEnd(self.admitted ? "The host ended your session or the connection was lost."
+                       : self.waiting ? "Your request was declined or expired."
+                       : "Couldn’t join. Check the network and ask for a current invite.")
+        }
+    }
+
+    func start() {
+        link.start()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if Date.timeIntervalSinceReferenceDate - self.link.lastRead > (self.waiting ? 22 : 12) { self.link.close() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func event(_ m: Message) {
+        if admitted { link.send(m) }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        link.onClose = nil
+        link.close()
+    }
+
+    deinit { stop() }
+}

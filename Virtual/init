@@ -1,0 +1,19 @@
+#!/bin/sh
+export PATH=/usr/bin:/bin:/sbin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o size=96m tmpfs /dev/shm
+hostname twinpoint
+export HOME=/home/guest USER=guest LOGNAME=guest LANG=C.UTF-8 DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000
+export PYTHONDONTWRITEBYTECODE=1
+export TERM=xterm
+/bin/busybox --install -s /bin
+echo "TWINPOINT starting"
+mkfontdir /usr/share/fonts/misc
+cd /home/guest
+python3 -u /app/agent.py
+echo "TWINPOINT stopping"
+poweroff -f
