@@ -161,13 +161,12 @@ extension NativeApp: NSMenuDelegate {
                     }
                 }
             }
-            if let windows, !windows.windows.isEmpty {
+            if let windows, !windows.entries.isEmpty {
                 heading("Open windows")
-                for remote in windows.windows.values.sorted(by:{ $0.info.id < $1.info.id }) {
+                for remote in windows.entries.sorted(by:{ $0.info.id < $1.info.id }) {
                     let id = remote.info.id
                     action(remote.info.title, remote.hidden ? "macwindow.badge.plus" : "macwindow") { owner in
-                        NSApp.activate(ignoringOtherApps:true)
-                        owner.windows?.windows[id]?.present()
+                        owner.windows?.present(id)
                     }
                 }
             }

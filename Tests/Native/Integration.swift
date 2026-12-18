@@ -62,6 +62,10 @@ func require(_ passed: Bool, _ detail: String) {
     updateChecks()
     gestureFeedbackChecks()
     addressingChecks()
+    backgroundChecks()
+    dockArtChecks()
+    await dockChannelChecks()
+    await viewerChecks()
     await hitChecks()
     try await peopleChecks()
     host.name = "Alex"
@@ -288,6 +292,7 @@ func runNativeTests(_ app: NativeApp) {
 struct NativeTestApp {
     static func main() {
         setbuf(stdout,nil)
+        DockWindowApp.runIfEmbedded()
         let app = NSApplication.shared
         let owner = NativeApp()
         app.setActivationPolicy(.accessory)

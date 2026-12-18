@@ -20,6 +20,22 @@ enum Picture {
 
 final class RemoteWindows {
     private(set) var windows = [Int:RemoteWindow]()
+    private(set) var copies = [Int:DockCopy]()
+    private let separate: Bool
+    var entries: [(info:Surface,hidden:Bool)] {
+        windows.values.map { ($0.info,$0.hidden) } + copies.values.map { ($0.info,$0.hidden) }
+    }
+    var showSession: () -> Void = {}
+    var initialOffset = 0
+    var focusFirst = true
+    var send: (Message) -> Void
+    func present(_ id:Int) {
+        if let copy = copies[id] { copy.present(); return }
+        if let remote = windows[id] {
+            NSApp.activate(ignoringOtherApps:true)
+            remote.present()
+        }
+    }
     private(set) var members = [Int:Member]()
     private var me = -1
     private var grant = 0
@@ -31,9 +47,11 @@ final class RemoteWindows {
     var position: (RemoteWindow) -> Void = { _ in }
     var onError: (String) -> Void = { _ in }
 
-    init(_ guest: GuestRoom) {
+    init(_ guest: GuestRoom?, separate:Bool = false) {
+        self.separate = separate
         self.guest = guest
-        guest.onImage = { [weak self] data in self?.receiveImage(data) }
+        self.send = { [weak guest] data in guest?.event(data) }
+        guest?.onImage = { [weak self] data in self?.receiveImage(data) }
         let timer = Timer(timeInterval:0.65,repeats:true) { [weak self] _ in
             self?.windows.values.forEach { $0.view.expire() }
         }
@@ -59,35 +77,59 @@ final class RemoteWindows {
             }
             guard next[me] != nil, next[0] != nil else { fail(); return }
             members = next
+            for copy in copies.values { copy.people(next) }
             for remote in windows.values { remote.view.retainCursors(Set(next.keys)) }
             changed()
         case "access":
             guard m.num("grant") > grant else { return }
             allowed = m.flag("active")
             grant = m.num("grant")
+            for copy in copies.values { copy.access(allowed,grant:grant) }
             for remote in windows.values { remote.access(allowed,grant:grant) }
             changed()
         case "surface":
             guard let s = Surface.parse(m), let host = members[0] else { fail(); return }
-            if let existing = windows[id] {
+            if let copy = copies[id] {
+                guard s.version > copy.info.version else { return }
+                copy.change(s)
+            } else if let existing = windows[id] {
                 guard s.version > existing.info.version else { return }
                 existing.change(s)
+                existing.access(allowed,grant:grant)
             } else {
-                guard windows.count < Surface.limit, id > highest else { fail(); return }
+                guard entries.count < Surface.limit, id > highest else { fail(); return }
                 highest = id
-                let remote = RemoteWindow(s, host:host.name, offset:windows.count)
-                remote.send = { [weak self] data in self?.guest?.event(data) }
+                if separate, let slot = (1...Surface.limit).first(where:{ slot in !copies.values.contains { $0.slot == slot } }) {
+                    let copy = DockCopy(s,slot:slot,me:me,members:members,allowed:allowed,grant:grant)
+                    copy.send = { [weak self] data in self?.send(data) }
+                    copy.changed = { [weak self] in self?.changed() }
+                    copy.showSession = { [weak self] in self?.showSession() }
+                    if copy.start(focus:entries.isEmpty) {
+                        copies[id] = copy
+                        changed()
+                        return
+                    }
+                }
+                let remote = RemoteWindow(s, host:host.name, offset:initialOffset+entries.count)
+                remote.send = { [weak self] data in self?.send(data) }
                 remote.changed = { [weak self] in self?.changed() }
                 windows[id] = remote
                 remote.access(allowed,grant:grant)
                 position(remote)
-                remote.present(focus:windows.count == 1)
+                remote.present(focus:focusFirst && entries.count == 1)
             }
             changed()
         case "retire":
+            copies.removeValue(forKey:id)?.finish()
             windows.removeValue(forKey:id)?.finish()
             changed()
         case "marker", "feedback", "selection":
+            if let copy = copies[id] {
+                guard m.num("v") == copy.info.version, !copy.hidden else { return }
+                if m.str("t") == "marker", (m.num("who") == me || members[m.num("who")] == nil) { return }
+                copy.forward(m)
+                return
+            }
             guard let remote = windows[id], m.num("v") == remote.info.version, !remote.hidden else { return }
             switch m.str("t") {
             case "marker":
@@ -101,8 +143,12 @@ final class RemoteWindows {
         }
     }
 
-    private func receiveImage(_ data: Data) {
+    func receiveImage(_ data: Data) {
         guard let frame = ImagePacket(data) else { fail(); return }
+        if let copy = copies[frame.surface] {
+            if !copy.hidden && frame.version == copy.info.version { copy.picture(data) }
+            return
+        }
         guard let remote = windows[frame.surface], frame.version == remote.info.version, !remote.hidden else { return }
         remote.decode(frame) { [weak self] in self?.fail() }
     }
@@ -111,6 +157,8 @@ final class RemoteWindows {
         timer?.invalidate()
         timer = nil
         guest?.onImage = { _ in }
+        copies.values.forEach { $0.finish() }
+        copies.removeAll()
         windows.values.forEach { $0.finish() }
         windows.removeAll()
         members.removeAll()
@@ -134,6 +182,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
     private var originalHeader = false
     var send: (Message) -> Void = { _ in }
     var changed: () -> Void = {}
+    var onClose: () -> Void = {}
 
     init(_ info: Surface, host: String, offset: Int) {
         self.info = info
@@ -302,7 +351,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
         pointer(nil)
     }
 
-    func windowWillClose(_ notification: Notification) { hide() }
+    func windowWillClose(_ notification: Notification) { hide(); onClose() }
     func windowDidMiniaturize(_ notification: Notification) { hide() }
     func windowDidDeminiaturize(_ notification: Notification) { unhide() }
     func windowDidBecomeKey(_ notification: Notification) {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Standalone menu bar app. No WebKit, VM image, server, or admin install.
+# Standalone Mac app. No WebKit, VM image, server, or admin install.
 set -euo pipefail
 cd "$(dirname "$0")"
 mode="${1:---release}"
@@ -52,6 +52,26 @@ done
 lipo -create "${bins[@]}" -output "$app/Contents/MacOS/Twinpoint"
 lipo -create "${helpers[@]}" -output "$app/Contents/Helpers/TwinpointLink"
 codesign --force --sign - --timestamp=none --identifier local.twinpoint.windows.peer "$app/Contents/Helpers/TwinpointLink"
+# Dock tiles belong to apps. Give each simultaneously open document a
+# fixed identity at build time. No bundles are created or changed at runtime.
+identity="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+for slot in 1 2 3 4 5 6; do
+    viewer="$app/Contents/Helpers/Twinpoint Window $slot.app"
+    contents="$viewer/Contents"
+    mkdir -p "$contents/MacOS" "$contents/Resources"
+    cp "$app/Contents/MacOS/Twinpoint" "$contents/MacOS/TwinpointWindow"
+    cp "$app/Contents/Resources/Twinpoint.icns" "$contents/Resources/"
+    cp "$app/Contents/Info.plist" "$contents/Info.plist"
+    /usr/libexec/PlistBuddy \
+        -c "Set :CFBundleIdentifier $identity.viewer$slot" \
+        -c "Set :CFBundleExecutable TwinpointWindow" \
+        -c "Set :CFBundleName Twinpoint Window $slot" \
+        -c "Set :CFBundleDisplayName Twinpoint Window $slot" \
+        -c "Add :TwinpointWindowSlot integer $slot" \
+        -c "Delete :NSLocalNetworkUsageDescription" \
+        -c "Delete :NSScreenCaptureUsageDescription" "$contents/Info.plist"
+    codesign --force --sign - --timestamp=none "$viewer"
+done
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 if [[ "$mode" == --test ]]; then

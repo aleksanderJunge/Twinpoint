@@ -23,7 +23,17 @@ final class RemoteView: NSView, NSTextInputClient {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
+    // A deliberate first click on a visible, interactive copy can be
+    // forwarded as that click. Never replay a click after focus changes.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseDown, event.buttonNumber == 0,
+              event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,
+              let remote, remote.interactive, remote.frameID > 0, !remote.hidden,
+              let window, window.isVisible, !window.isMiniaturized,
+              window.attachedSheet == nil, point(event) != nil else { return false }
+        let location = window.convertPoint(toScreen:event.locationInWindow)
+        return NSWindow.windowNumber(at:location,belowWindowWithWindowNumber:0) == window.windowNumber
+    }
     override var mouseDownCanMoveWindow: Bool { false }
     var imageFrame: CGRect {
         let scale = min(bounds.width/viewport.width,bounds.height/viewport.height)
@@ -132,7 +142,7 @@ final class RemoteView: NSView, NSTextInputClient {
         let now = ProcessInfo.processInfo.systemUptime
         // Keep a stationary pointer visible. Only refresh it while the
         // guest is in this copy, and never through another app's window.
-        guard !dragging, now-lastMotion >= 2, let window, window.isKeyWindow,
+        guard !dragging, now-lastMotion >= 2, let window,
               window.isVisible, !window.isMiniaturized, picture != nil else { return }
         let screen = NSEvent.mouseLocation
         guard NSWindow.windowNumber(at:screen,belowWindowWithWindowNumber:0) == window.windowNumber,
@@ -156,7 +166,7 @@ final class RemoteView: NSView, NSTextInputClient {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeInActiveApp,.mouseMoved,.mouseEnteredAndExited],
+        let area = NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeAlways,.mouseMoved,.mouseEnteredAndExited],
                                   owner:self,userInfo:nil)
         addTrackingArea(area)
         tracking = area
@@ -165,6 +175,12 @@ final class RemoteView: NSView, NSTextInputClient {
     private func point(_ event: NSEvent) -> CGPoint? {
         normalized(convert(event.locationInWindow,from:nil))
     }
+    private func exposed(_ event:NSEvent) -> CGPoint? {
+        guard let window, event.window === window, window.isVisible, !window.isMiniaturized,
+              NSWindow.windowNumber(at:window.convertPoint(toScreen:event.locationInWindow),
+                                    belowWindowWithWindowNumber:0) == window.windowNumber else { return nil }
+        return point(event)
+    }
     private func motion() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastMotion > 1.0/45 else { return false }
@@ -172,9 +188,9 @@ final class RemoteView: NSView, NSTextInputClient {
         return true
     }
     override func mouseMoved(with event: NSEvent) {
-        if !dragging && motion() { remote?.pointer(point(event)) }
+        if !dragging && motion() { remote?.pointer(exposed(event)) }
     }
-    override func mouseEntered(with event: NSEvent) { remote?.pointer(point(event)) }
+    override func mouseEntered(with event: NSEvent) { remote?.pointer(exposed(event)) }
     override func mouseExited(with event: NSEvent) { if !dragging { remote?.pointer(nil) } }
 
     override func mouseDown(with event: NSEvent) {
@@ -201,7 +217,7 @@ final class RemoteView: NSView, NSTextInputClient {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard let p = point(event), event.scrollingDeltaY != 0 else { return }
+        guard let p = exposed(event), event.scrollingDeltaY != 0 else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if now-lastScroll > 0.25 { scroll = 0 }
         scroll += event.scrollingDeltaY

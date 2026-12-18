@@ -2,11 +2,11 @@
 
 Share a few Mac windows with someone. Keep using the originals as usual. Each shared window opens as its own native window on the guest’s Mac, with a separate pointer for each person. The session window stays open. Reopen it from the Dock, the pointer menu or **Window → Show Twinpoint** (⌘0).
 
-**[Download Twinpoint 0.4.2 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.2/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.2) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
+**[Download Twinpoint 0.4.3 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.3/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.3) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
 
 ![A single guest window with the host’s green pointer over the Window Lab sample](docs/native-window.png)
 
-**Upgrading** — Install 0.4.2 on the host for window-specific clicks and scrolling. Quit the old copy between sessions, open the new one, verify access and send a fresh invite. Guests on earlier 0.4 builds can still join.
+**Upgrading** — Install 0.4.3 on both Macs for the source app icons and expanded background interaction. Quit the old copy between sessions, open the new one, verify access and send a fresh invite. Guests on earlier 0.4 builds can still join.
 
 **First launch** — For interactive hosting, request **Host control** and choose **Verify Access**. Twinpoint checks app control and pointer permission, then sends a test movement to its own panel. For connections on the same network, request Local Network access. Guests and people trying the examples can skip Accessibility. Choose **Continue**. [Setup and update controls](docs/windows.md#first-run)
 
@@ -29,6 +29,8 @@ Use **0.4 on both Macs**. Choose **Local** for the same Wi-Fi or **Internet** fo
 Choose an exact window in the macOS picker. Use **Share Another Window** from the menu bar to add more, including other documents from the same app. Up to five guests can join and up to six windows can be shared at once.
 
 - The host keeps using the original apps. Each guest controls their own window layout, zoom and minimisation.
+- Each open copy in a two-Mac session has a separate Dock icon. Look for the small Twinpoint badge in the lower-right corner. Click the icon to return to the document. Right-click for its title.
+- Click an exposed guest window once to interact. Supported host controls can work while another app is in front. For a pointer gesture, keep its path clear and the original window selected in its app. [Background window limits](docs/windows.md#background-windows)
 - Standard buttons, sliders, scrolling, editable fields and some canvas drags work when the source app supports them. Host Accessibility permission is required to interact with other apps. [What works and what stays local](docs/windows.md#interacting-with-a-window)
 - Access lasts for the session and applies to windows you add later. Only admit people you trust. Use the menu bar to revoke interaction for one person or everyone, stop individual windows, or end the session.
 
@@ -38,6 +40,6 @@ Twinpoint checks GitHub for a newer stable Mac release once a day while running.
 
 ## Compatibility
 
-The app and Window Lab are universal binaries for **Apple silicon and Intel, macOS 15.2 or later**. This prototype is ad-hoc signed and lacks Apple notarization. macOS may block downloaded apps. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.2/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
+The app and Window Lab are universal binaries for **Apple silicon and Intel, macOS 15.2 or later**. This prototype is ad-hoc signed and lacks Apple notarization. macOS may block downloaded apps. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.3/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
 
 The [0.3 release](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0) remains available for the board, offline Linux desktop and Windows/Linux guests. Use matching versions on all computers. [0.3 guide](docs/guide.md) · [0.4 test coverage](docs/windows.md#verification)

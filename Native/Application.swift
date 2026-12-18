@@ -60,8 +60,8 @@ enum NativeTicket {
     var online: Bool { room?.online == true }
     var active: Bool { room != nil || guest != nil || internet.joining }
     var guestCount: Int { max(0,(room?.members.count ?? 1) - 1) }
-    var sharedCount: Int { hub?.surfaces.count ?? windows?.windows.count ?? 0 }
-    var openCount: Int { windows?.windows.values.filter { !$0.hidden }.count ?? 0 }
+    var sharedCount: Int { hub?.surfaces.count ?? windows?.entries.count ?? 0 }
+    var openCount: Int { windows?.entries.filter { !$0.hidden }.count ?? 0 }
     var canAddWindow: Bool {
         room?.running == true && sharing?.picking == false &&
             sharing?.examples.isEmpty == true && sharedCount < Surface.limit
@@ -424,7 +424,12 @@ enum NativeTicket {
 
     private func joinRoom(_ ticket: Invitation, as label: String) {
         let connection = GuestRoom(invite:ticket,name:label,nativeWindows:true)
+        #if NATIVE_TEST
         let windows = RemoteWindows(connection)
+        #else
+        let windows = RemoteWindows(connection,separate:!demo)
+        #endif
+        windows.showSession = { [weak self] in self?.showPanel() }
         self.windows = windows
         guest = connection
         connection.onEnd = { [weak self] message in self?.end(message) }
@@ -496,6 +501,7 @@ enum NativeTicket {
 @main
 enum Twinpoint {
     static func main() {
+        DockWindowApp.runIfEmbedded()
         let app = NSApplication.shared
         let owner = NativeApp()
         app.setActivationPolicy(.regular)

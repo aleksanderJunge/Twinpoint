@@ -1,4 +1,4 @@
-Twinpoint 0.4.2     •     Mac to Mac
+Twinpoint 0.4.3     •     Mac to Mac
 Apple silicon or Intel, macOS 15.2 or later
 
 Open Twinpoint.app. Closing the panel leaves your session running.
@@ -32,18 +32,27 @@ Interaction
     View Only lets your guest point. Allow Interaction also lets them
     change data in supported controls in windows you share this session.
     Only trust people you know. Use the menu to revoke or end sharing.
-    To try clicks and drags, focus the original window on the host.
+    Try supported controls with the original behind another app.
+    For pointer gestures, keep the area clear. Some apps need focus.
+
+Guest Dock
+    Each open copy in a two-Mac session gets a Dock icon with the
+    Twinpoint mark. Right-click for the document title. Use ⌘0 to
+    show Twinpoint. Close a copy with ⌘W and use the pointer menu
+    to reopen it. The one-Mac examples use a single Dock icon.
+
+Test document
     The separate Examples/Window Lab.app is a safe first document to try.
     Press ⌘N there to make a second example window.
 
 Updates
     The menu bar shows an arrow when a newer stable version is available.
     Use Check for Updates or turn off daily GitHub checks in that menu.
-    Install an update between sessions. For the 0.4.2 click fixes,
-    update the host and create a new invite.
+    Install an update between sessions. For app icons and improved
+    background control, update both Macs and create a new invite.
 
 Read Guide.md for permissions, limits, troubleshooting and privacy.
 This is an ad-hoc signed prototype without Apple notarization. macOS
 may block a download. Source and checksums are on the release page.
 
-https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.2
+https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.3

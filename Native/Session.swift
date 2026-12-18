@@ -9,11 +9,14 @@ struct Surface: Equatable {
     let title: String
     let size: CGSize
     let interactive: Bool
+    var icon: String? = nil
     var aspect: CGFloat { size.width / size.height }
 
     var packet: Message {
-        ["t":"surface", "s":id, "v":version, "title":title, "width":Int(size.width),
-         "height":Int(size.height), "interactive":interactive]
+        var result: Message = ["t":"surface", "s":id, "v":version, "title":title, "width":Int(size.width),
+                               "height":Int(size.height), "interactive":interactive]
+        if let icon { result["icon"] = icon }
+        return result
     }
 
     static func parse(_ m: Message) -> Surface? {
@@ -23,7 +26,7 @@ struct Surface: Equatable {
         guard (1...Int(UInt32.max)).contains(id), (1...Int(UInt32.max)).contains(version),
               (32...32768).contains(w), (32...32768).contains(h), !title.isEmpty else { return nil }
         return Surface(id:id, version:version, title:title, size:CGSize(width:w,height:h),
-                       interactive:m.flag("interactive"))
+                       interactive:m.flag("interactive"),icon:DockArtwork.valid(m["icon"] as? String))
     }
 }
 
@@ -241,13 +244,13 @@ final class WindowHub {
         for (id, p) in peers where p.allowed { setAccess(id, allowed:false) }
     }
 
-    func register(title: String, size: CGSize, interactive: Bool) -> Int? {
+    func register(title: String, size: CGSize, interactive: Bool, icon:String? = nil) -> Int? {
         guard surfaces.count < Surface.limit, size.width.isFinite, size.height.isFinite,
               (32...32768).contains(size.width), (32...32768).contains(size.height) else { return nil }
         nextID += 1
         let label = clean(title, limit:100)
         let value = Surface(id:nextID, version:1, title:label.isEmpty ? "Window \(nextID)" : label,
-                            size:size, interactive:interactive)
+                            size:size, interactive:interactive,icon:DockArtwork.valid(icon))
         surfaces[nextID] = value
         broadcast(value.packet)
         onChange()
@@ -257,7 +260,7 @@ final class WindowHub {
     func resize(_ id: Int, to size: CGSize) {
         guard let old = surfaces[id], size != old.size, (32...32768).contains(size.width),
               (32...32768).contains(size.height) else { return }
-        let value = Surface(id:id, version:old.version+1, title:old.title, size:size, interactive:old.interactive)
+        let value = Surface(id:id, version:old.version+1, title:old.title, size:size, interactive:old.interactive,icon:old.icon)
         resetSurface(id, closing:false)
         surfaces[id] = value
         broadcast(value.packet)

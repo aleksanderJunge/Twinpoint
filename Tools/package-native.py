@@ -30,6 +30,9 @@ source = out/"Twinpoint-Source.zip"
 entry = "Twinpoint.app/Contents/MacOS/Twinpoint"
 helper = "Twinpoint.app/Contents/Helpers/TwinpointLink"
 lab = "Examples/Window Lab.app/Contents/MacOS/WindowLab"
+viewers = tuple(f"Twinpoint.app/Contents/Helpers/Twinpoint Window {i}.app/Contents/MacOS/TwinpointWindow"
+                for i in range(1,7))
+executables = (entry,helper,lab) + viewers
 with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for app, folder, bundle in [
         ("Twinpoint.app", "", "local.twinpoint.windows"),
@@ -45,7 +48,7 @@ with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             if not child.is_file() or child.name.startswith("."):
                 continue
             key = folder + str(child.relative_to(build))
-            if key in (entry, helper, lab):
+            if key in executables:
                 archs = subprocess.check_output(["lipo","-archs",str(child)]).decode().split()
                 check(set(archs) == {"arm64","x86_64"},"Expected universal "+key)
             z.write(child,key)
@@ -53,8 +56,13 @@ with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     z.write(root/"docs/windows.md","Guide.md")
 with zipfile.ZipFile(package) as z:
     check(z.testzip() is None,"Damaged Mac archive")
-    for name in (entry,helper,lab):
+    for name in executables:
         check((z.getinfo(name).external_attr >> 16) & 0o111,"Missing executable mode on "+name)
+    for i, binary in enumerate(viewers,1):
+        viewer = plistlib.loads(z.read(binary.split("MacOS/")[0]+"Info.plist"))
+        check(viewer["CFBundleIdentifier"] == f"local.twinpoint.windows.viewer{i}" and
+              viewer["TwinpointWindowSlot"] == i and viewer["CFBundleShortVersionString"] == version,
+              "Mismatched Dock viewer")
     check(not any(f.startswith(("build/","Twinpoint.app/Contents/Resources/Virtual/",
                                "Twinpoint.app/Contents/Resources/UI/")) for f in z.namelist()),
           "Unexpected classic app content")

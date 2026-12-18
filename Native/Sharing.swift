@@ -86,7 +86,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         guard sources.count < Surface.limit else { notify("Stop sharing a window before adding another."); return }
         var options = SCContentSharingPickerConfiguration()
         options.allowedPickerModes = [.singleWindow]
-        options.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "local.twinpoint.windows"]
+        options.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "local.twinpoint.windows"] + DockCopy.bundleIDs
         options.excludedWindowIDs = sources.values.map { Int($0.target.id) }
         options.allowsChangingSelectedContent = false
         picker.defaultConfiguration = options
@@ -125,6 +125,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
             guard filter.style == .window, filter.includedWindows.count == 1,
                   let window = filter.includedWindows.first,
                   let app = window.owningApplication, app.processID != getpid(), window.windowLayer == 0,
+                  !DockCopy.bundleIDs.contains(app.bundleIdentifier),
                   !self.sources.values.contains(where: { $0.target.id == window.windowID }) else {
                 self.finish(false)
                 self.notify("Choose a different, ordinary application window.")
@@ -221,7 +222,8 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         #if NATIVE_TEST
         if target.pid == getpid() { supported = true }
         #endif
-        guard let id = hub.register(title:title,size:target.bounds.size,interactive:supported) else {
+        let icon = NSRunningApplication(processIdentifier:app.processID).flatMap { DockArtwork.encode($0.icon) }
+        guard let id = hub.register(title:title,size:target.bounds.size,interactive:supported,icon:icon) else {
             notify("The selected window is too small or unavailable.")
             return false
         }

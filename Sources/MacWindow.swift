@@ -160,6 +160,11 @@ private enum AX {
         return CGRect(origin:p,size:s)
     }
     static func role(_ e:AXUIElement) -> String {get(e,kAXRoleAttribute) as? String ?? ""}
+    static func actions(_ e: AXUIElement) -> [String]? {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(e, &names) == .success else { return nil }
+        return names as? [String]
+    }
     static func owned(_ e:AXUIElement,by pid:pid_t) -> Bool {
         var owner:pid_t=0
         return AXUIElementGetPid(e,&owner) == .success && owner==pid
@@ -413,15 +418,45 @@ struct MacWindow: WindowSurface {
         return hit
     }
     func hit(_ point:CGPoint)->AXUIElement?{
+        resolvedHit(point)?.element
+    }
+    // Inspect the hit itself and at most two immediate wrappers inside web
+    // content. Never turn a page, scroll area or arbitrary ancestor into a
+    // button. An unreadable action list cannot justify moving up the tree.
+    static func webPressIndex(in roles: [String], actions: (Int) -> [String]?) -> Int? {
+        guard let web = roles.firstIndex(of: "AXWebArea") else { return nil }
+        for index in 0..<min(web, 3) {
+            guard [kAXImageRole,kAXStaticTextRole,kAXGroupRole].contains(roles[index]),
+                  let names = actions(index) else { return nil }
+            if names.contains(kAXPressAction) { return index }
+        }
+        return nil
+    }
+    private func resolvedHit(_ point: CGPoint, inspectWeb: Bool = false)
+        -> (element: AXUIElement, webPress: AXUIElement?)? {
         guard let first=rawHit(point) else{return nil}
         var current=first
         var chosen:AXUIElement?
+        var path = [AXUIElement]()
+        var roles = [String]()
         for _ in 0..<32 {
-            if same(current,window){return chosen ?? first}
+            if same(current,window){
+                if let chosen { return (chosen,nil) }
+                let index = Self.webPressIndex(in:roles) { AX.actions(path[$0]) }
+                return (first,index.map { path[$0] })
+            }
             guard safe(current) else{return nil}
-            if chosen==nil && [kAXButtonRole,kAXRadioButtonRole,kAXCheckBoxRole,kAXSliderRole,
-                               kAXTextAreaRole,kAXTextFieldRole,kAXScrollBarRole,"AXLink"].contains(AX.role(current)){
-                chosen=current
+            if chosen == nil {
+                let role = AX.role(current)
+                if [kAXButtonRole,kAXRadioButtonRole,kAXCheckBoxRole,kAXSliderRole,
+                    kAXTextAreaRole,kAXTextFieldRole,kAXScrollBarRole,"AXLink"].contains(role) {
+                    chosen=current
+                } else if inspectWeb {
+                    guard AX.get(current,kAXHiddenAttribute) as? Bool != true,
+                          AX.get(current,kAXEnabledAttribute) as? Bool != false else { return nil }
+                    roles.append(role)
+                    path.append(current)
+                }
             }
             guard let parent=AX.element(current,kAXParentAttribute) else{return nil}
             current=parent
@@ -545,9 +580,18 @@ struct MacWindow: WindowSurface {
         return true
     }
 
-    // There is no desktop event tap and no warp of the host cursor. Only
-    // pointer gestures on a verified frontmost window may use process-
-    // directed events. Keys and modifiers never use this path.
+    // A visible document may still be its application's main window while
+    // another application is active. Never use that fact to switch documents
+    // within an app, raise a window, or click through something covering it.
+    static func permitsPointer(independent:Bool, front:Bool, focused:Bool?,
+                               main:Bool, exposed:Bool) -> Bool {
+        guard exposed else { return false }
+        if front { return focused == true }
+        return independent && main && focused != false
+    }
+
+    // There is no desktop event tap or host cursor warp. Keys and modifiers
+    // never use this path. The host and guest have separate keyboard focus.
     private func canPost(at points: [CGPoint]) -> Bool {
         guard ControlPermission.pointerAllowed(trusted:AXIsProcessTrusted()) else {
             return reject(independent
@@ -555,19 +599,23 @@ struct MacWindow: WindowSurface {
                 : "Ask the host to review Twinpoint in Privacy & Security → \(ControlPermission.pane).")
         }
         if let failure = selectionFailure() { return reject(failure.message) }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else {
-            return reject("Ask the host to bring the shared app to the front for this gesture.")
+        guard let active = NSWorkspace.shared.frontmostApplication else { return reject("No active app on the host.") }
+        let front = active.processIdentifier == target.pid
+        let focused = AX.element(app,kAXFocusedWindowAttribute).map { same($0,window) }
+        let main = !front && AX.element(app,kAXMainWindowAttribute).map { same($0,window) } == true
+        if !independent {
+            return front && focused == true && target.unobstructed(overlay:overlay,ignoring:markers)
         }
-        guard let focused=AX.element(app,kAXFocusedWindowAttribute), same(focused,window) else {
-            return reject("Ask the host to click the shared window so it has focus.")
-        }
-        if !independent { return target.unobstructed(overlay:overlay,ignoring:markers) }
         // A screen sharing outline or a window covering an unrelated part
         // of the app needn't block input. Ask AppKit who receives each point
         // before posting any of the events, including every drag sample.
-        guard !points.isEmpty, points.allSatisfy({ target.receivesMouse(at:$0) }) else {
-            return reject("The shared window can’t receive clicks here. Ask the host to uncover this area.")
+        let exposed = !points.isEmpty && points.allSatisfy { target.receivesMouse(at:$0) }
+        guard Self.permitsPointer(independent:independent,front:front,focused:focused,main:main,exposed:exposed) else {
+            return reject(exposed ? "This action needs focus. Ask the host to click the shared window." :
+                "The shared window can’t receive clicks here. Ask the host to uncover this area.")
         }
+        guard active.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              target.geometry() == target.bounds else { return reject("The active window changed. Try again.") }
         return true
     }
     func gesture(_ e:AXUIElement,points:[CGPoint],clicks:Int)->Bool{
@@ -575,15 +623,33 @@ struct MacWindow: WindowSurface {
     }
     private func sendGesture(_ e:AXUIElement,points:[CGPoint],clicks:Int,button:Bool)->Bool{
         feedback.message = nil
+        // Discover a web press only on a completed click. Standard controls
+        // retain priority and drags can never activate a clickable parent.
+        let inspectWeb = independent && !button && points.count == 1
         guard kind(e) == (button ? .button : .canvas), let first=points.first,let last=points.last, points.count<=42,
-              let a=hit(first),same(e,a) else {
+              let hitTest=resolvedHit(first,inspectWeb:inspectWeb),same(e,hitTest.element) else {
             return reject("The content changed or is protected. Try clicking again.")
         }
-        // A web view can expose a valid point hit without its own AX frame.
-        // Only a single hit on the verified foreground window can use that.
+        // The hit leaf can lack a frame. A background AX press always needs
+        // a verified frame on the actionable element containing the point.
         if points.count == 1 && independent {
             if let frame=AX.frame(e),!frame.contains(first) {
                 return reject("This part of the app couldn’t be verified. Try another control.")
+            }
+            if let control = hitTest.webPress {
+                guard stillSelected(), let current=resolvedHit(first,inspectWeb:true),
+                      same(current.element,e), let match=current.webPress, same(match,control),
+                      valid(control), let frame=AX.frame(control), frame.contains(first) else {
+                    return reject("The web control changed. Try clicking again.")
+                }
+                let status = AXUIElementPerformAction(control,kAXPressAction as CFString)
+                if status == .success { return true }
+                guard Self.mayUsePointer(after:status) else {
+                    return reject("The app didn’t confirm the press. Check the window before trying again.")
+                }
+                guard let currentHit=hit(first),same(currentHit,e) else {
+                    return reject("The content changed. Try clicking again.")
+                }
             }
         } else {
             guard let frame=AX.frame(e), points.allSatisfy({frame.contains($0)}),
