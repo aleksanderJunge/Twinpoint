@@ -49,6 +49,7 @@ extension NativeApp: NSMenuDelegate {
             control ? "Interaction enabled" : active ? "Connected" : "Twinpoint"
         button.image = NSImage(systemSymbolName:request != nil ? "person.badge.plus" :
             control ? "cursorarrow.click.2" : "cursorarrow.rays",accessibilityDescription:"Twinpoint")
+            ?? NSImage(systemSymbolName:"rectangle.on.rectangle",accessibilityDescription:"Twinpoint")
         button.imagePosition = .imageLeading
         button.title = active ? (request != nil ? " •" : count > 0 ? " \(count)" : " ·") : ""
         button.toolTip = "Twinpoint — \(title)"

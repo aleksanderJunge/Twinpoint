@@ -210,7 +210,12 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         unhide()
         if focus { window.makeKeyAndOrderFront(nil) }
-        else { window.orderFront(nil) }
+        else if let current = NSApp.keyWindow, current.contentView is RemoteView,
+                current !== window, current.isVisible {
+            // A newly shared document must not cover a key window that
+            // is still receiving the guest's typing.
+            window.order(.below,relativeTo:current.windowNumber)
+        } else { window.orderFront(nil) }
         window.makeFirstResponder(view)
     }
 

@@ -179,9 +179,16 @@ func require(_ passed: Bool, _ detail: String) {
     forged(winA.info.version,winA.frameID+100,winA.grant)
     await settle()
     require(first.gestureCount == 0 && calls[one] == count,"Cancelled drag and stale grant, geometry and frame rejected")
-    let version = winA.info.version
+    // A freshly committed AppKit window may settle on different backing
+    // geometry after initial capture. Compare B to its actual state just
+    // before A's resize, not to a hard-coded startup revision.
+    let version = winA.info.version, beforeResizeB = winB.info
     first.window.setContentSize(NSSize(width:800,height:460))
-    await waitFor("Host resizing updates only A in place") { winA.info.version > version && winA.frameID > 0 && winB.info.version == 1 }
+    await waitFor("Host resizing updates only A in place") {
+        winA.info.version > version && winA.info.size == first.window.frame.size && winA.frameID > 0
+    }
+    require(guest.windows?.windows[one] === winA && guest.windows?.windows[two] === winB &&
+            beforeResizeB == winB.info && winB.frameID > 0, "Window B retains its own original revision, geometry and image")
     winA.window.performClose(nil)
     await waitFor("Closing A locally leaves host A and guest B open") { winA.hidden && first.window.isVisible && winB.window.isVisible && hub.surfaces.count == 2 }
     winA.present()

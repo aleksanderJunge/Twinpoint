@@ -153,10 +153,28 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
             doc.window.displayIfNeeded()
         }
         do {
-            let own = try await SCShareableContent.currentProcess
-            for doc in documents {
+            // The first enumeration on a cold launch can predate the
+            // WindowServer commit. Do not start either stream until both
+            // exact, still-visible windows have appeared in one snapshot.
+            let ids = documents.compactMap { CGWindowID(exactly:$0.window.windowNumber) }
+            guard ids.count == documents.count else { throw CocoaError(.featureUnsupported) }
+            var matches = [SCWindow]()
+            for _ in 0..<24 {
+                guard room?.running == true, room?.demo == true,
+                      documents.allSatisfy({ $0.window.isVisible }) else { break }
+                if let own = try? await SCShareableContent.currentProcess {
+                    matches = ids.compactMap { id in
+                        own.windows.first { $0.windowID == id && $0.owningApplication?.processID == getpid() &&
+                            $0.frame.width > 32 && $0.frame.height > 32 }
+                    }
+                    if matches.count == documents.count { break }
+                }
+                try await Task.sleep(nanoseconds:80_000_000)
+            }
+            guard matches.count == documents.count else { throw CocoaError(.featureUnsupported) }
+            for (doc,window) in zip(documents,matches) {
                 guard let room, room.running, room.demo, doc.window.isVisible,
-                      let window = own.windows.first(where: { $0.windowID == CGWindowID(doc.window.windowNumber) }),
+                      Int(window.windowID) == doc.window.windowNumber,
                       let app = window.owningApplication, app.processID == getpid(),
                       open(SCContentFilter(desktopIndependentWindow:window),window,app,sample:doc)
                     else { throw CocoaError(.featureUnsupported) }

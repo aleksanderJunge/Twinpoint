@@ -79,7 +79,8 @@ final class RemoteView: NSView, NSTextInputClient {
         let trim = max(0,img.minY-imageFrame.minY)
         markers.covered = trim > 0 ? [CGRect(x:0,y:0,width:markers.bounds.width,height:trim)] : []
         markers.needsDisplay = true
-        let width = min(max(120,bounds.width-52),max(80,min(380,note.intrinsicContentSize.width)))
+        let natural = ceil((note.stringValue as NSString).size(withAttributes:[.font:note.font!]).width)+6
+        let width = min(max(120,bounds.width-52),max(80,min(380,natural)))
         note.preferredMaxLayoutWidth = width
         let h = min(82,max(17,note.cell?.cellSize(forBounds:CGRect(x:0,y:0,width:width,height:160)).height ?? 17))
         label.frame = NSRect(x:floor(bounds.midX-width/2-12),y:max(0,bounds.maxY-h-33),width:width+24,height:h+16)
