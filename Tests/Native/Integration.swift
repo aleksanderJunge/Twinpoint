@@ -108,8 +108,15 @@ func require(_ passed: Bool, _ detail: String) {
     try await snapshot(host.panel!,"admission")
     let user = host.request!.id
     host.decide(user,allow:false)
+    var waitingFrames = 0
     await waitFor("Two live images in separate guest windows over direct QUIC and TLS") {
-        (guest.windows?.windows[one]?.frameID ?? 0) > 0 && (guest.windows?.windows[two]?.frameID ?? 0) > 0
+        waitingFrames += 1
+        if waitingFrames == 28 || waitingFrames == 150 {
+            print("Waiting for pictures",host.active,guest.active,host.message,guest.message,
+                  hub.surfaces,guest.windows?.windows.mapValues { [$0.frameID,$0.info.version] } as Any,
+                  share.captureStatus)
+        }
+        return (guest.windows?.windows[one]?.frameID ?? 0) > 0 && (guest.windows?.windows[two]?.frameID ?? 0) > 0
     }
     let winA = guest.windows!.windows[one]!, winB = guest.windows!.windows[two]!
     require(host.panel?.isVisible == false && guest.panel?.isVisible == false,"Both setup panels disappear")

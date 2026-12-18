@@ -18,6 +18,7 @@ final class ExampleDocument: WindowLab, WindowSurface {
     init(_ index: Int) {
         label = index == 0 ? "Field notes" : "North light"
         super.init()
+        window.animationBehavior = .none
         window.title = label + "  ·  Original"
         title.stringValue = label
         if index == 1 {

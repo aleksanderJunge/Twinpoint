@@ -1,6 +1,10 @@
 import Foundation
 
 func frameChecks() {
+    let expected = CGSize(width:1520,height:894)
+    require(CaptureSize.fits(CGSize(width:1520,height:898),requested:expected),"Border settle keeps the capture live")
+    require(!CaptureSize.fits(CGSize(width:1520,height:956),requested:expected),"Earlier window geometry rejected")
+    require(!CaptureSize.fits(CGSize(width:100,height:104),requested:CGSize(width:100,height:100)),"Border tolerance scales down for small windows")
     let a = Surface(id:7,version:5,title:"One",size:CGSize(width:400,height:300),interactive:true)
     let b = Surface(id:9,version:1,title:"Two",size:CGSize(width:410,height:500),interactive:true)
     var out = [ImagePacket]()

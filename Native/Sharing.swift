@@ -4,6 +4,17 @@ import CoreImage
 import CoreMedia
 import ScreenCaptureKit
 
+enum CaptureSize {
+    // WindowServer may settle a title bar a few pixels after the picker
+    // (898 vs 894 on a 2x example). The content is scaled into the same
+    // normalized window coordinates. Never accept a different-sized scene.
+    static func fits(_ frame: CGSize, requested: CGSize) -> Bool {
+        (2...1920).contains(frame.width) && (2...1280).contains(frame.height) &&
+        abs(frame.width-requested.width) <= min(6,requested.width*0.01) &&
+        abs(frame.height-requested.height) <= min(6,requested.height*0.01)
+    }
+}
+
 // A picker selection always corresponds to one independent capture. The
 // picker is process-wide, so only this owner observes and deactivates it.
 final class WindowSharing: NSObject, SCContentSharingPickerObserver {
@@ -323,6 +334,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         return sources.first(where: { $0.value.target.id == w.windowID })?.key
     }
     func hasMarker(_ s: Int) -> Bool { sources[s]?.marker.hasPointers == true }
+    var captureStatus: [Int:String] { sources.mapValues { $0.testStatus } }
     #endif
 }
 
@@ -330,6 +342,7 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
     private(set) var target: WindowTarget
     private(set) var resizing = false
     private var stream: SCStream?
+    private var started = false
     private var size = CGSize.zero
     private var missing = 0
     private let queue = DispatchQueue(label:"twinpoint.window.encode", qos:.userInitiated)
@@ -337,6 +350,14 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
     // the application goes completely still after a single edit.
     private let lock = NSLock()
     private var ready: (CGSize, Data)?
+    #if NATIVE_TEST
+    var delivered = 0
+    var received = 0
+    var lastSize = CGSize.zero
+    var testStatus: String {
+        "\(received) received, \(delivered) delivered, last \(lastSize), expecting \(size), resizing \(resizing)"
+    }
+    #endif
     private static let context = CIContext(options:[.cacheIntermediates:false])
     private static let colors = CGColorSpace(name:CGColorSpace.sRGB)!
     let interaction = WindowInteraction<MacWindow>()
@@ -377,8 +398,9 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
             try output.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)
             output.startCapture { [weak self,weak output] error in
                 DispatchQueue.main.async {
-                    guard let self, let output, self.stream === output, let error else { return }
-                    self.onEnd(error)
+                    guard let self, let output, self.stream === output else { return }
+                    if let error { self.onEnd(error) }
+                    else { self.started = true }
                 }
             }
         } catch { onEnd(error) }
@@ -386,6 +408,9 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func track() -> Bool {
         guard let stream else { return false }
+        // updateConfiguration before startCapture completes can silently
+        // leave the stream on its first configuration.
+        guard started else { return true }
         guard let bounds = target.geometry(), (32...32768).contains(bounds.width),
               (32...32768).contains(bounds.height) else {
             missing += 1
@@ -436,7 +461,12 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
             let packet = self.ready
             self.ready = nil
             self.lock.unlock()
-            guard let packet, packet.0 == self.size else { return }
+            #if NATIVE_TEST
+            self.received += 1
+            self.lastSize = packet?.0 ?? .zero
+            if let packet, CaptureSize.fits(packet.0,requested:self.size) { self.delivered += 1 }
+            #endif
+            guard let packet, CaptureSize.fits(packet.0,requested:self.size) else { return }
             self.onImage(packet.1)
         }
     }
