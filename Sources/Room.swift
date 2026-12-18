@@ -20,6 +20,12 @@ private final class Visitor {
 
 final class HostRoom {
     let ip: String
+    // Version 4 uses admission and transport only. Its messages have no
+    // route to board, VM, legacy control, or host management operations.
+    let nativeWindows: Bool
+    var onAdmit: (Member) -> Void = { _ in }
+    var onRemove: (Int) -> Void = { _ in }
+    var onWindowPacket: (Int, Message) -> Void = { _, _ in }
     let board = Board()
     let demo: Bool
     let online: Bool
@@ -58,7 +64,8 @@ final class HostRoom {
     private var held = Set<Int>()
     private var lastVirtualAction = [Int:TimeInterval]()
 
-    init(ip: String, name: String, demo: Bool = false, online: Bool = false) throws {
+    init(ip: String, name: String, demo: Bool = false, online: Bool = false, nativeWindows: Bool = false) throws {
+        self.nativeWindows = nativeWindows
         if online && (ip != "127.0.0.1" || demo) { throw CocoaError(.featureUnsupported) }
         self.ip = ip
         self.online = online
@@ -85,7 +92,7 @@ final class HostRoom {
                 guard let invitation = self.invitation else { return }
                 self.sendUI(["t": "self", "id": 0, "demo": self.demo, "online": self.online])
                 self.sendUI(self.roster)
-                self.sendUI(self.board.snapshot)
+                if !self.nativeWindows { self.sendUI(self.board.snapshot) }
                 self.updateRoom()
                 self.onOpen(invitation)
             case .failed, .cancelled:
@@ -132,7 +139,7 @@ final class HostRoom {
         link.onMessage = { [weak self, weak visitor] m in
             guard let self, let v = visitor else { return }
             if v.name.isEmpty {
-                guard m.str("t") == "hello", m.num("v") == 1,
+                guard m.str("t") == "hello", m.num("v") == (self.nativeWindows ? 4 : 1),
                       m.str("secret").utf8.count == 32,
                       self.validSecret(m.str("secret")), self.members.count < 6 else {
                     link.close()
@@ -141,7 +148,7 @@ final class HostRoom {
                 let name = clean(m.str("name"), limit: 24)
                 guard !name.isEmpty else { link.close(); return }
                 v.name = name
-                if self.online {
+                if self.online || self.nativeWindows {
                     self.secret = randomBytes(24).token
                     self.onTicketUsed(id)
                 }
@@ -152,6 +159,10 @@ final class HostRoom {
             } else if m.str("t") == "beat" {
                 return
             } else if let member = self.members[id], v.admitted {
+                if self.nativeWindows {
+                    self.onWindowPacket(id, m)
+                    return
+                }
                 switch m.str("t") {
                 case "ack": v.link.ack(m.num("id"))
                 case "press": self.press(m, visitor: v)
@@ -187,12 +198,22 @@ final class HostRoom {
             return
         }
         visitor.admitted = true
-        members[id] = Member(id: id, name: visitor.name, color: color)
-        visitor.link.send(["t": "self", "id": id, "demo": demo, "online": online])
+        let member = Member(id: id, name: visitor.name, color: color)
+        members[id] = member
+        visitor.link.send(["t": "self", "id": id, "demo": demo, "online": online, "v": nativeWindows ? 4 : 1])
         publish(roster)
-        visitor.link.send(board.snapshot)
-        if let currentFrame { visitor.link.frame(currentFrame, id: frameID) }
+        if nativeWindows {
+            if members[id] != nil { onAdmit(member) }
+        } else {
+            visitor.link.send(board.snapshot)
+            if let currentFrame { visitor.link.frame(currentFrame, id: frameID) }
+        }
         updateRoom()
+    }
+
+    func sendWindowData(_ data: Data, to id: Int) {
+        guard nativeWindows, running, let guest = guests[id], guest.admitted else { return }
+        guest.link.send(data)
     }
 
     func remove(_ id: Int) {
@@ -207,7 +228,7 @@ final class HostRoom {
         if guest.admitted {
             if let member=members[id] { releaseSeat(member) }
             members[id] = nil
-            board.removePeer(id)
+            if nativeWindows { onRemove(id) } else { board.removePeer(id) }
             if controlID == id { setControl(nil) }
             publish(roster)
         }
@@ -417,12 +438,14 @@ final class GuestRoom {
     var sendUI: (Message) -> Void = { _ in }
     var onEnd: (String) -> Void = { _ in }
 
-    init(invite: Invitation, name: String) {
+    var onImage: (Data) -> Void = { _ in }
+
+    init(invite: Invitation, name: String, nativeWindows: Bool = false) {
         let parameters = RoomIdentity.guestParameters(pin: invite.pin)
         let connection = NWConnection(host: .init(invite.ip), port: NWEndpoint.Port(rawValue: invite.port)!, using: parameters)
         link = Link(connection, incoming: 4_000_000)
         link.onReady = { [weak self] in
-            self?.link.send(["t": "hello", "v": 1, "name": name, "secret": invite.secret])
+            self?.link.send(["t": "hello", "v": nativeWindows ? 4 : 1, "name": name, "secret": invite.secret])
         }
         link.onMessage = { [weak self] m in
             guard let self else { return }
@@ -430,7 +453,14 @@ final class GuestRoom {
             switch t {
             case "beat": self.link.send(["t": "beat"]); return
             case "waiting": self.waiting = true
-            case "self": self.admitted = true
+            case "self":
+                guard !self.admitted, self.waiting, !nativeWindows || m.num("v") == 4 else { self.link.close(); return }
+                self.admitted = true
+                if nativeWindows {
+                    self.link.onImage = { [weak self] data in self?.onImage(data) }
+                }
+            case "surface", "retire", "access", "marker", "feedback", "selection":
+                guard nativeWindows, self.admitted else { return }
             case "roster", "state", "frame", "ink", "undo", "clearInk", "card", "delete", "gone",
                  "cursor", "ping", "notice": guard self.admitted else { return }
             default: return

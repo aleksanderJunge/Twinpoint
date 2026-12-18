@@ -1,0 +1,34 @@
+Twinpoint 0.4.0     •     Mac to Mac
+Apple silicon or Intel, macOS 15.2 or later
+
+Open Twinpoint.app. The pointer icon in your menu bar stays available
+after you close the setup panel.
+
+Try it alone
+    Choose Try on this Mac → Open Examples.
+    Edit a field or drag the circle in a copy. Watch its original change.
+    Close a copy and reopen it from the pointer menu.
+    Choose End Session when you finish.
+
+Try it together
+    Use Twinpoint 0.4 on both Macs. Choose Share → Create Invite.
+    Copy the invite and send it privately to your guest. On the same
+    Wi-Fi, choose the Local connection before creating the invite.
+    Your guest chooses Join. If they see Copy Reply, send that reply
+    back to the host to paste into Guest reply and choose Connect.
+    Compare the six digits before admitting the guest.
+    Choose a window in the macOS picker. Add more from the pointer menu.
+
+Interaction
+    View Only lets your guest point. Allow Interaction also lets them
+    change data in supported controls in windows you share this session.
+    Only trust people you know. Use the menu to revoke or end sharing.
+    Controlling external apps requires host Accessibility access.
+    The separate Examples/Window Lab.app is a safe first document to try.
+    Press ⌘N there to make a second example window.
+
+Read Guide.md for permissions, limits, troubleshooting and privacy.
+This is an ad-hoc signed prototype without Apple notarization. macOS
+may block a download. Source and checksums are on the release page.
+
+https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.0

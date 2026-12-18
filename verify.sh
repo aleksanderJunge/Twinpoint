@@ -2,6 +2,11 @@
 # Mac integration checks with local-only network fixtures.
 set -eu
 cd "$(dirname "$0")"
+if [[ "${1:-}" != --classic ]]; then
+    go test -count=1 ./...
+    ./test.sh
+    exec ./native.sh --test
+fi
 export BUILD_DIR="${BUILD_DIR:-$PWD/build/checks}"
 mkdir -p "$BUILD_DIR/cache"
 BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"

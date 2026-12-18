@@ -88,7 +88,7 @@ class WindowLab: NSObject {
         toggle.action=#selector(updateSwatch)
         updateSwatch()
         scrollView.documentView=text
-        text.string = ["Select the project name", "Edit the location", "Move the size slider", "Show the guides", "Drag the shape", "Try the scroll area", "Release the hand tool", "Point to an item", "Request control", "Give control back"].map{"  "+$0}.joined(separator:"\n\n")
+        text.string = ["Select the project name", "Edit the location", "Move the size slider", "Show the guides", "Drag the shape", "Try the scroll area", "Open a second window with ⌘N", "Share both windows", "Move one local copy", "Close one local copy"].map{"  "+$0}.joined(separator:"\n\n")
         text.font=NSFont.systemFont(ofSize:17)
         text.textColor = .darkGray
         text.backgroundColor=NSColor(srgbRed:0.94,green:0.97,blue:0.95,alpha:1)
@@ -107,20 +107,40 @@ class WindowLab: NSObject {
 #if WINDOW_LAB
 @main
 final class WindowLabDelegate: NSObject, NSApplicationDelegate {
-    private var scene:WindowLab?
+    private var scenes = [WindowLab]()
+    private var number = 0
+    @objc func newWindow(_ sender: Any?) {
+        scenes.removeAll { !$0.window.isVisible && !$0.window.isMiniaturized }
+        let lab = WindowLab()
+        number += 1
+        if number > 1 {
+            lab.window.title = "Window Lab \(number)"
+            lab.title.stringValue = "Project \(number)"
+            lab.subtitle.stringValue = "Lisbon"
+            lab.scale.doubleValue = 0.7
+            lab.updateSwatch()
+        }
+        lab.window.center()
+        if let last = scenes.last {
+            lab.window.setFrameTopLeftPoint(NSPoint(x:last.window.frame.minX+34,y:last.window.frame.maxY-38))
+        }
+        scenes.append(lab)
+        lab.window.makeKeyAndOrderFront(nil)
+    }
     func applicationDidFinishLaunching(_ notification:Notification){
         let menu=NSMenu()
         let appMenu=NSMenu()
         menu.addItem(withTitle:"Window Lab",action:nil,keyEquivalent:"").submenu=appMenu
         appMenu.addItem(withTitle:"Quit Window Lab",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let file = NSMenu()
+        menu.addItem(withTitle:"File",action:nil,keyEquivalent:"").submenu = file
+        file.addItem(withTitle:"New Window",action:#selector(newWindow(_:)),keyEquivalent:"n").target = self
+        file.addItem(withTitle:"Close",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
         let edit=NSMenu()
         menu.addItem(withTitle:"Edit",action:nil,keyEquivalent:"").submenu=edit
         edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
         NSApp.mainMenu=menu
-        let lab=WindowLab()
-        scene=lab
-        lab.window.center()
-        lab.window.makeKeyAndOrderFront(nil)
+        newWindow(nil)
         NSApp.activate(ignoringOtherApps:true)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{true}

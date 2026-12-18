@@ -1,5 +1,43 @@
 # Building Twinpoint
 
+## Twinpoint 0.4 · native windows
+
+Use a Mac with recent Xcode Command Line Tools, a macOS 15.2 or newer SDK and Go 1.26 or later. The toolchain directive pins Go 1.27.5. The first build may need to download it. The Mac app uses AppKit, SwiftUI, ScreenCaptureKit, Accessibility, ImageIO, Network, Security and CryptoKit. The Go helper provides the direct peer transport. This target has no VM image or WebKit dependency.
+
+```sh
+go mod download
+go mod verify
+./build.sh
+./verify.sh
+```
+
+The production app is **build/native/release/Twinpoint.app**. The separate **Window Lab.app** in the same directory is a disposable host app with a New Window command. Both bundles and the helper are universal and ad-hoc signed. **./build.sh --debug** builds only the local architecture with a separate bundle ID. Use **BUILD_DIR** to set a different build root. For release packaging use a clean checkout and an empty destination.
+
+```sh
+python3 Tools/package-native.py build/downloads
+```
+
+The package script verifies both signatures, all three executables and their architectures, and the source archive against the committed files. It writes the Mac and source ZIPs plus a SHA-256 manifest. For a custom build root pass **--build /path/to/release**.
+
+### How the Mac app works
+
+- [Application](Native/Application.swift), [Setup](Native/Setup.swift) and [Menu](Native/Menu.swift) implement the short pairing panel, local consent, participant management, stop actions and session teardown. The app starts as an accessory. Guest mode uses ordinary Mac application windows.
+- [Sharing](Native/Sharing.swift) owns the single system picker and a separate capture per window. Each selection gets its own geometry, gesture state and click-through overlay. Frame capture is capped at 24 fps and 1920 × 1280 per window. No sound, microphone or child windows are included. The built-in trial can explicitly capture its own two sample documents using current-process content.
+- [Session](Native/Session.swift) stores the host's transient window IDs, per-guest permissions and flow control. Every image has a binary header with the byte 0x84 and three big-endian UInt32 fields for the window, geometry version and frame number. Each peer can have one unacknowledged picture and one replacement per window, with a 3 MB in-flight budget across windows. Input references the most recently acknowledged frame and current access version. Guests cannot address a PID, trigger the picker, grant access or close source windows.
+- [RemoteWindows](Native/RemoteWindows.swift) and [RemoteView](Native/RemoteView.swift) provide independent NSWindows and translate input from the scaled visible image. A host-side window close retires only its ID. A local close pauses delivery until reopening. The sender of a copy request must still have the active window, matching access, a fresh nonce and an unchanged local clipboard before text is accepted.
+- [MacWindow](Sources/MacWindow.swift) resolves the process, geometry, unique AX window and control ancestry. Background actions use scoped AX operations. Process-directed pointer gestures require an unobstructed foreground window. No raw keyboard events are sent. [WindowInteraction](Sources/WindowInteraction.swift) retains per-participant and per-window editing state.
+- [Room](Sources/Room.swift) and [Transport](Sources/Transport.swift) retain the pinned TLS session and host admission. Version 4 dispatch is separate from the classic room. Public invitation prefixes distinguish the apps. The underlying [direct transport](docs/internet.md) stays the same.
+
+### Testing 0.4
+
+**./verify.sh** runs Go tests, the established Swift checks, and the native integration suite. Use a graphical Mac session with loopback networking. **./build.sh --test** runs just the native suite. It creates temporary windows in its own process and stores screenshots under **build/native/test/screens**. The test-only helper uses loopback addresses and simulated filtering. The compiled distribution lacks the test-only picker and networking hooks. Run **go test -race ./internal/direct** and **go vet ./...** for extra network checks.
+
+The integration tests cover five guests and a host, six independent windows, permission changes, stale input, pressure from a slow connection, two real captures of a test application's windows, application-owned sample controls, resizing, closing, restoration, and disconnection. The tests leave Accessibility settings unchanged. For a manual check, use the [0.4 guide](docs/windows.md) with the separate Window Lab application, then pair two physical Macs on different networks.
+
+## Classic build · 0.3
+
+The remaining instructions refer to the 0.3 board, Linux VM and portable clients. Use **--classic** to select their build or verification path. Invitations are incompatible across major interaction modes.
+
 The Mac app uses Swift, AppKit, WebKit, Network, Security, CryptoKit, Virtualization, ScreenCaptureKit and the Accessibility APIs. The offline guest image uses Alpine Linux packages. See [the VM guide](Virtual/README.md) and [component manifest](Virtual/COMPONENTS.md). The portable client uses the same HTML, CSS and JavaScript as the native app. Both platforms share the Go transport in [internal/direct](internal/direct). Its dependencies are pinned in **go.mod** and **go.sum**.
 
 ## Mac app
@@ -10,7 +48,7 @@ Use a Mac with recent Xcode Command Line Tools, a macOS 15.2 or newer SDK and Go
 go mod download
 go mod verify
 ./prepare-guest.sh
-./build.sh
+./build.sh --classic
 ```
 
 A prepared image can also be reused from an existing 0.3 or 0.2 app. Point **GUEST_DIR** at the absolute path to its **Contents/Resources/Virtual** folder and omit the preparation step. The standard build creates **build/Twinpoint.app** for the current architecture and ad-hoc signs it with the virtualization entitlement. Only Apple silicon hosts can start the bundled ARM guest. A fresh module cache can take a few minutes. The signed helper under **Contents/Helpers** owns the direct UDP connection. The build also creates **build/Window Lab.app**, a separate AppKit sample without networking. It can be shared like any other window.
@@ -37,14 +75,14 @@ Run from the source directory on macOS. The first three commands do not need the
 go test ./...
 ./test.sh --board-only
 ./test.sh
-./verify.sh
+./verify.sh --classic
 ```
 
 - **go test ./...** checks ticket validation, address filtering, STUN transaction matching, direct IPv4 and IPv6, encrypted transfer, a pair of simulated home routers and cancellation. Run **go test -race ./internal/direct** to check concurrent use.
 - **test.sh --board-only** tests board state and invite parsing without sockets.
 - **test.sh** adds loopback TLS integration and six-person load checks. The number of checks includes assertions on delivered frames. The slow peer deliberately withholds acknowledgements.
-- **verify.sh** runs the full suite, creates an isolated UI test build under **build/checks**, and writes images of its own test views under **screens** there. It also briefly creates a colored window belonging to the test process. That test uses only its own window and sends frames to a local test guest. It does not ask to control another application. The script also runs a portable guest against the Swift host in WebKit. The UI tests use a loopback-only Go fixture with simulated inbound filtering. They capture an AppKit window from the test process and exercise its controls through an in-process adapter. These tests do not grant Accessibility permission or certify third-party app behavior.
-- Use a graphical macOS session for the UI and window tests. The loopback tests need permission to create local sockets. Use **build.sh** for the actual app. The **--ui-test** build runs an automated script and exits.
+- **verify.sh --classic** runs the full suite, creates an isolated UI test build under **build/checks**, and writes images of its own test views under **screens** there. It also briefly creates a colored window belonging to the test process. That test uses only its own window and sends frames to a local test guest. It does not ask to control another application. The script also runs a portable guest against the Swift host in WebKit. The UI tests use a loopback-only Go fixture with simulated inbound filtering. They capture an AppKit window from the test process and exercise its controls through an in-process adapter. These tests do not grant Accessibility permission or certify third-party app behavior.
+- Use a graphical macOS session for the UI and window tests. The loopback tests need permission to create local sockets. Use **build.sh --classic** for the classic app. The **--ui-test** build runs an automated script and exits.
 
 ## Checking a home network
 
@@ -78,7 +116,7 @@ See the [Internet pairing guide](docs/internet.md) for the network boundary, dir
 Build the two Mac variants separately and run the cross-compiles above with output names under **build/release/guests**. When updating dependencies, refresh the notices with **python3 Tools/notices.py** and rebuild both Mac variants. Check and commit the intended release tree before archiving.
 
 ```sh
-BUILD_DIR="$PWD/build/release/mac" ./build.sh
+BUILD_DIR="$PWD/build/release/mac" ./build.sh --classic
 BUILD_DIR="$PWD/build/release/lite" ./build.sh --lite
 mkdir -p build/release/guests
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o build/release/guests/Twinpoint-Guest.exe Guest.go

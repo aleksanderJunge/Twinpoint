@@ -1,7 +1,12 @@
 #!/bin/bash
-# Build from the local Swift source and the preassembled offline guest.
+# v4 is the default. Preserve the 0.3 board and virtual desk build options.
 set -eu
 cd "$(dirname "$0")"
+case "${1:-}" in
+    ""|--debug|--release|--test) exec ./native.sh "$@" ;;
+    --classic|--lite|--universal|--ui-test) ;;
+    *) echo "Use ./build.sh [--release|--debug|--test] or --classic for 0.3." >&2; exit 2 ;;
+esac
 out="${BUILD_DIR:-$PWD/build}"
 app="$out/Twinpoint.app"
 mkdir -p "$out/cache" "$out/Twinpoint.iconset" "$app/Contents/MacOS" "$app/Contents/Resources/UI" "$app/Contents/Helpers"

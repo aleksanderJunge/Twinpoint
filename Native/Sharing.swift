@@ -1,0 +1,441 @@
+import AppKit
+import ApplicationServices
+import CoreImage
+import CoreMedia
+import ScreenCaptureKit
+
+// A picker selection always corresponds to one independent capture. The
+// picker is process-wide, so only this owner observes and deactivates it.
+final class WindowSharing: NSObject, SCContentSharingPickerObserver {
+    private let picker = SCContentSharingPicker.shared
+    private let hub: WindowHub
+    private weak var room: HostRoom?
+    private var sources = [Int:CapturedWindow]()
+    private(set) var examples = [Int:ExampleDocument]()
+    private var buildingExamples = false
+    private var timer: Timer?
+    private var observing = false
+    private(set) var picking = false
+    private var recent = [Occluder]()
+    private var lastCheck = 0.0
+    private var lastCursor = 0.0
+    private var lastPoint: CGPoint?
+    private var lastID: Int?
+    var notify: (String) -> Void = { _ in }
+    var finishedPicking: (Bool) -> Void = { _ in }
+    var paused = false {
+        didSet { if paused { for source in sources.values { source.interaction.clear() } } }
+    }
+
+    init(hub: WindowHub, room: HostRoom) {
+        self.hub = hub
+        self.room = room
+        super.init()
+        hub.onPoint = { [weak self] s, member, p in self?.sources[s]?.marker.point(member,p) }
+        hub.onReset = { [weak self] s, who in
+            self?.sources[s]?.interaction.reset(who)
+            self?.sources[s]?.marker.remove(who)
+            self?.examples[s]?.reset(who)
+        }
+        hub.onInput = { [weak self] s, who, input in
+            guard let self, let source = self.sources[s] else { return "Sharing has ended." }
+            if let sample = self.examples[s], !self.paused, !self.picking {
+                return sample.controller.apply(input,by:who,to:sample)
+            }
+            guard !self.paused, !self.picking, let window = self.resolve(source) else {
+                source.interaction.reset(who)
+                return "This window is unavailable. Check host permissions, open dialogs and window visibility."
+            }
+            return source.interaction.apply(input,by:who,to:window)
+        }
+        hub.onCopy = { [weak self] s, who in
+            if let sample = self?.examples[s] { return sample.selection(who) }
+            guard let self, !self.paused, !self.picking, let source = self.sources[s],
+                  let field = source.interaction.selectedField(for:who), let surface = self.resolve(source) else { return nil }
+            return surface.selection(field)
+        }
+    }
+
+    private var markers: Set<Int> { Set(sources.values.map { $0.marker.number }.filter { $0 > 0 }) }
+
+    private func resolve(_ source: CapturedWindow) -> MacWindow? {
+        guard !source.resizing else { return nil }
+        return MacWindow(source.target, overlay:source.marker.number, preview:-1,
+                         independent:true, markers:markers)
+    }
+
+    func choose() {
+        guard room?.running == true, !picking, !buildingExamples, examples.isEmpty else { return }
+        guard sources.count < Surface.limit else { notify("Stop sharing a window before adding another."); return }
+        var options = SCContentSharingPickerConfiguration()
+        options.allowedPickerModes = [.singleWindow]
+        options.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "local.twinpoint.windows"]
+        options.excludedWindowIDs = sources.values.map { Int($0.target.id) }
+        options.allowsChangingSelectedContent = false
+        picker.defaultConfiguration = options
+        picker.maximumStreamCount = Surface.limit
+        if !observing { picker.add(self); observing = true }
+        picking = true
+        for source in sources.values { source.interaction.clear() }
+        picker.isActive = true
+        picker.present(using:.window)
+    }
+
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.picking, stream == nil else { return }
+            self.finish(false)
+        }
+    }
+
+    func contentSharingPickerStartDidFailWithError(_ error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.picking else { return }
+            self.finish(false)
+            self.notify("The macOS picker could not open. " + error.localizedDescription)
+        }
+    }
+
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let stream {
+                // Never silently retarget an existing guest window.
+                if let id = self.sources.first(where: { $0.value.owns(stream) })?.key { self.stop(id) }
+                return
+            }
+            guard self.picking, self.room?.running == true else { return }
+            guard filter.style == .window, filter.includedWindows.count == 1,
+                  let window = filter.includedWindows.first,
+                  let app = window.owningApplication, app.processID != getpid(), window.windowLayer == 0,
+                  !self.sources.values.contains(where: { $0.target.id == window.windowID }) else {
+                self.finish(false)
+                self.notify("Choose a different, ordinary application window.")
+                return
+            }
+            let launched = self.open(filter,window,app)
+            self.finish(launched)
+        }
+    }
+
+    private func finish(_ ok: Bool) {
+        picking = false
+        deactivateIfIdle()
+        finishedPicking(ok)
+    }
+
+    private func deactivateIfIdle() {
+        guard !picking, sources.isEmpty else { return }
+        if observing {
+            picker.remove(self)
+            picker.isActive = false
+            observing = false
+        }
+        timer?.invalidate()
+        timer = nil
+        recent = []
+        lastID = nil
+        lastPoint = nil
+    }
+
+    // Only the private one-Mac session may open the two built-in examples.
+    // Capture and compare the exact two windows this call just created.
+    @MainActor func openExamples() async {
+        guard room?.demo == true, room?.running == true, sources.isEmpty, !picking,
+              !buildingExamples, let screen = NSScreen.main?.visibleFrame else { return }
+        buildingExamples = true
+        defer { buildingExamples = false }
+        let documents = [ExampleDocument(0),ExampleDocument(1)]
+        for (i,doc) in documents.enumerated() {
+            let shift = CGFloat(i)*42
+            doc.window.setFrameTopLeftPoint(CGPoint(x:screen.minX+16+shift,y:screen.maxY-24-shift))
+            doc.window.orderFront(nil)
+            doc.window.displayIfNeeded()
+        }
+        do {
+            let own = try await SCShareableContent.currentProcess
+            for doc in documents {
+                guard let room, room.running, room.demo, doc.window.isVisible,
+                      let window = own.windows.first(where: { $0.windowID == CGWindowID(doc.window.windowNumber) }),
+                      let app = window.owningApplication, app.processID == getpid(),
+                      open(SCContentFilter(desktopIndependentWindow:window),window,app,sample:doc)
+                    else { throw CocoaError(.featureUnsupported) }
+            }
+            if let id = room?.members.keys.first(where: { $0 > 0 }) { hub.setAccess(id,allowed:true) }
+        } catch {
+            for doc in documents { doc.window.close() }
+            stopAll()
+            if room?.running == true { notify("The example windows could not start. Try again or choose another window.") }
+        }
+    }
+
+    private func open(_ filter: SCContentFilter, _ window: SCWindow, _ app: SCRunningApplication,
+                      sample: ExampleDocument? = nil) -> Bool {
+        let name = clean(app.applicationName,limit:40)
+        var target = WindowTarget(pid:app.processID, id:window.windowID, app:name,
+                                  bundle:app.bundleIdentifier,bounds:window.frame)
+        if let bounds = target.geometry() { target.bounds = bounds }
+        let label = clean(window.title ?? "",limit:54)
+        let base = name.isEmpty ? "Shared window" : name
+        var title = sample?.label ?? (label.isEmpty || label == base ? base : "\(label) — \(base)")
+        let existing = Set(hub.surfaces.values.map(\.title))
+        let original = title
+        var number = 2
+        while existing.contains(title) { title = "\(original) (\(number))"; number += 1 }
+        var supported = target.supportsInteraction || sample != nil
+        #if NATIVE_TEST
+        if target.pid == getpid() { supported = true }
+        #endif
+        guard let id = hub.register(title:title,size:target.bounds.size,interactive:supported) else {
+            notify("The selected window is too small or unavailable.")
+            return false
+        }
+        let source = CapturedWindow(target)
+        sources[id] = source
+        examples[id] = sample
+        source.onImage = { [weak self] data in self?.hub.picture(id,jpeg:data) }
+        source.onResize = { [weak self] size in self?.hub.resize(id,to:size) }
+        source.onEnd = { [weak self] error in
+            guard let self, self.sources[id] != nil else { return }
+            self.stop(id)
+            if let error { self.notify("Stopped sharing \(title). " + error.localizedDescription) }
+        }
+        source.start(filter)
+        guard sources[id] != nil else { return false }
+        if timer == nil {
+            let timer = Timer(timeInterval:1.0/30, repeats:true) { [weak self] _ in self?.track() }
+            RunLoop.main.add(timer,forMode:.common)
+            self.timer = timer
+        }
+        return true
+    }
+
+    func stop(_ id: Int) {
+        guard let source = sources.removeValue(forKey:id) else { return }
+        source.stop()
+        if let example = examples.removeValue(forKey:id) {
+            if example.window.isVisible || example.window.isMiniaturized { example.window.close() }
+            if examples.isEmpty { hub.revokeAll() }
+        }
+        hub.retire(id)
+        if lastID == id { lastID = nil; lastPoint = nil }
+        deactivateIfIdle()
+    }
+
+    func stopAll() {
+        picking = false
+        for id in Array(sources.keys) { stop(id) }
+        deactivateIfIdle()
+    }
+
+    private struct Occluder {
+        let id: Int
+        let pid: Int32
+        let rect: CGRect
+    }
+
+    // The WindowServer list supplies clipping rectangles only. No other
+    // window's name, identifier, position or image is sent to a guest.
+    private func occlusion() -> [Occluder] {
+        let ignore = markers
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID)
+        return (windows as? [[String:Any]] ?? []).compactMap { row in
+            guard let id = row[kCGWindowNumber as String] as? Int,
+                  let pid = row[kCGWindowOwnerPID as String] as? Int32,
+                  let rect = WindowTarget.rect(row), !rect.isEmpty,
+                  !(pid == getpid() && ignore.contains(id)),
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  (row[kCGWindowLayer as String] as? Int ?? 0) < CGWindowLevelForKey(.cursorWindow)
+            else { return nil }
+            return Occluder(id:id,pid:pid,rect:rect)
+        }
+    }
+
+    private func track() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let connected = (room?.members.count ?? 0) > 1
+        if now-lastCheck >= 0.08 {
+            recent = connected ? occlusion() : []
+            lastCheck = now
+            for (id,source) in sources {
+                guard source.track() else { stop(id); continue }
+                let target = source.target
+                let area = target.bounds
+                let marker = source.marker
+                guard marker.hasPointers, !source.resizing, connected,
+                      let index = recent.firstIndex(where: {
+                          $0.id == Int(target.id) && $0.pid == target.pid && $0.rect == area
+                      }) else { marker.hide(); continue }
+                let blockers = recent[..<index].compactMap { row -> CGRect? in
+                    guard row.rect.intersects(area) else { return nil }
+                    return row.rect.intersection(area).offsetBy(dx:-area.minX,dy:-area.minY)
+                }
+                if blockers.contains(where: { $0.contains(CGRect(origin:.zero,size:area.size)) }) {
+                    marker.hide()
+                } else {
+                    marker.clip(blockers)
+                    marker.present(area)
+                }
+            }
+        }
+        guard connected, let main = NSScreen.screens.first else { return }
+        let mouse = NSEvent.mouseLocation
+        let p = CGPoint(x:mouse.x,y:main.frame.maxY-mouse.y)
+        if let row = recent.first(where: { $0.rect.contains(p) }),
+           let (id,source) = sources.first(where: {
+               $0.value.target.pid == row.pid && Int($0.value.target.id) == row.id
+           }), !source.resizing, row.rect == source.target.bounds, !picking, !paused {
+            let local = CGPoint(x:(p.x-row.rect.minX)/row.rect.width,y:(p.y-row.rect.minY)/row.rect.height)
+            if id != lastID || local != lastPoint || now-lastCursor >= 2 {
+                hub.hostCursor(in:id,at:local)
+                lastPoint = local; lastID = id; lastCursor = now
+            }
+        } else if lastID != nil {
+            lastID = nil; lastPoint = nil
+            hub.hostCursor(in:nil,at:nil)
+        }
+    }
+
+    #if NATIVE_TEST
+    // Own-process fixture only. Missing from the release application.
+    func captureForTest(_ w: SCWindow) -> Int? {
+        guard let owner = w.owningApplication, owner.processID == getpid(), room?.ip == "127.0.0.1",
+              !sources.values.contains(where: { $0.target.id == w.windowID }),
+              open(SCContentFilter(desktopIndependentWindow:w),w,owner) else { return nil }
+        return sources.first(where: { $0.value.target.id == w.windowID })?.key
+    }
+    func hasMarker(_ s: Int) -> Bool { sources[s]?.marker.hasPointers == true }
+    #endif
+}
+
+private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
+    private(set) var target: WindowTarget
+    private(set) var resizing = false
+    private var stream: SCStream?
+    private var size = CGSize.zero
+    private var missing = 0
+    private let queue = DispatchQueue(label:"twinpoint.window.encode", qos:.userInitiated)
+    // The capture queue may outrun AppKit. Keep the last image even when
+    // the application goes completely still after a single edit.
+    private let lock = NSLock()
+    private var ready: (CGSize, Data)?
+    private static let context = CIContext(options:[.cacheIntermediates:false])
+    private static let colors = CGColorSpace(name:CGColorSpace.sRGB)!
+    let interaction = WindowInteraction<MacWindow>()
+    let marker = MarkerOverlay()
+    var onImage: (Data) -> Void = { _ in }
+    var onResize: (CGSize) -> Void = { _ in }
+    var onEnd: (Error?) -> Void = { _ in }
+
+    init(_ target: WindowTarget) { self.target = target }
+    func owns(_ other: SCStream) -> Bool { stream === other }
+
+    private func configuration() -> SCStreamConfiguration {
+        let source = target.bounds.size
+        let scale = min(2,1920/source.width,1280/source.height)
+        let config = SCStreamConfiguration()
+        config.width = max(2,Int((source.width*scale/2).rounded())*2)
+        config.height = max(2,Int((source.height*scale/2).rounded())*2)
+        size = CGSize(width:config.width,height:config.height)
+        config.minimumFrameInterval = CMTime(value:1,timescale:24)
+        config.queueDepth = 3
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.showsCursor = false
+        config.capturesAudio = false
+        config.captureMicrophone = false
+        config.ignoreShadowsSingleWindow = true
+        config.ignoreGlobalClipSingleWindow = true
+        config.includeChildWindows = false
+        config.scalesToFit = true
+        config.preservesAspectRatio = false
+        config.shouldBeOpaque = true
+        return config
+    }
+
+    func start(_ filter: SCContentFilter) {
+        let output = SCStream(filter:filter, configuration:configuration(), delegate:self)
+        stream = output
+        do {
+            try output.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)
+            output.startCapture { [weak self,weak output] error in
+                DispatchQueue.main.async {
+                    guard let self, let output, self.stream === output, let error else { return }
+                    self.onEnd(error)
+                }
+            }
+        } catch { onEnd(error) }
+    }
+
+    func track() -> Bool {
+        guard let stream else { return false }
+        guard let bounds = target.geometry(), (32...32768).contains(bounds.width),
+              (32...32768).contains(bounds.height) else {
+            missing += 1
+            marker.hide()
+            return missing < 6
+        }
+        missing = 0
+        guard !resizing, bounds != target.bounds else { return true }
+        let changed = target.bounds.size != bounds.size
+        target.bounds = bounds
+        interaction.clear()
+        if changed {
+            marker.clear()
+            resizing = true
+            onResize(bounds.size)
+            stream.updateConfiguration(configuration()) { [weak self,weak stream] error in
+                DispatchQueue.main.async {
+                    guard let self, let stream, self.stream === stream else { return }
+                    self.resizing = false
+                    if let error { self.onEnd(error) }
+                }
+            }
+        }
+        return true
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sample.isValid,
+              let info = (CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]])?.first,
+              info[.status] as? Int == SCFrameStatus.complete.rawValue,
+              let buffer = sample.imageBuffer else { return }
+        let image = CIImage(cvPixelBuffer:buffer)
+        let size = image.extent.size
+        let key = CIImageRepresentationOption(rawValue:kCGImageDestinationLossyCompressionQuality as String)
+        var jpeg = Self.context.jpegRepresentation(of:image,colorSpace:Self.colors,options:[key:0.8])
+        if (jpeg?.count ?? 0) > ImagePacket.maxBytes {
+            jpeg = Self.context.jpegRepresentation(of:image,colorSpace:Self.colors,options:[key:0.5])
+        }
+        guard let jpeg else { return }
+        lock.lock()
+        let scheduled = ready != nil
+        ready = (size,jpeg)
+        lock.unlock()
+        if scheduled { return }
+        DispatchQueue.main.async { [weak self,weak stream] in
+            guard let self, let stream, self.stream === stream else { return }
+            self.lock.lock()
+            let packet = self.ready
+            self.ready = nil
+            self.lock.unlock()
+            guard let packet, packet.0 == self.size else { return }
+            self.onImage(packet.1)
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        DispatchQueue.main.async { [weak self] in if self?.stream === stream { self?.onEnd(error) } }
+    }
+
+    func streamDidBecomeInactive(_ stream: SCStream) {
+        DispatchQueue.main.async { [weak self] in if self?.stream === stream { self?.onEnd(nil) } }
+    }
+
+    func stop() {
+        let old = stream
+        stream = nil
+        marker.clear()
+        interaction.clear()
+        old?.stopCapture(completionHandler:{ _ in })
+    }
+}

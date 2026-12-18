@@ -1,0 +1,146 @@
+import AppKit
+
+private final class Choice: NSObject {
+    let perform: () -> Void
+    init(_ perform: @escaping () -> Void) { self.perform = perform }
+}
+
+extension NativeApp: NSMenuDelegate {
+    func installMenus() {
+        let main = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let menu = NSMenu(title:title)
+            main.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu = menu
+            return menu
+        }
+        let app = submenu("Twinpoint")
+        app.addItem(withTitle:"About Twinpoint",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        app.addItem(.separator())
+        app.addItem(withTitle:"Hide Twinpoint",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        app.addItem(withTitle:"Quit Twinpoint",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let edit = submenu("Edit")
+        for (name,key,action) in [("Undo","z","undo:"),("Cut","x","cut:"),("Copy","c","copy:"),
+                                   ("Paste","v","paste:"),("Select All","a","selectAll:")] {
+            edit.addItem(withTitle:name,action:NSSelectorFromString(action),keyEquivalent:key)
+        }
+        let windows = submenu("Window")
+        windows.addItem(withTitle:"Minimize",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
+        windows.addItem(withTitle:"Zoom",action:#selector(NSWindow.performZoom(_:)),keyEquivalent:"")
+        windows.addItem(withTitle:"Close",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        windows.addItem(withTitle:"Toggle Original Title Bar",action:#selector(RemoteView.toggleHeader(_:)),keyEquivalent:"")
+        windows.addItem(.separator())
+        windows.addItem(withTitle:"Bring All to Front",action:#selector(NSApplication.arrangeInFront(_:)),keyEquivalent:"")
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windows
+
+        let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        let menu = NSMenu(title:"Twinpoint")
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+        updateStatus()
+    }
+
+    func updateStatus() {
+        guard let button = statusItem?.button else { return }
+        let count = hub?.surfaces.count ?? windows?.windows.count ?? 0
+        let control = room?.members.keys.contains { hub?.controls($0) == true } ?? false
+        let title = request != nil ? "Join request" :
+            control ? "Interaction enabled" : active ? "Connected" : "Twinpoint"
+        button.image = NSImage(systemSymbolName:request != nil ? "person.badge.plus" :
+            control ? "cursorarrow.click.2" : "cursorarrow.rays",accessibilityDescription:"Twinpoint")
+        button.imagePosition = .imageLeading
+        button.title = active ? (request != nil ? " •" : count > 0 ? " \(count)" : " ·") : ""
+        button.toolTip = "Twinpoint — \(title)"
+        button.setAccessibilityLabel("Twinpoint")
+    }
+
+    @objc private func invokeChoice(_ sender: NSMenuItem) {
+        (sender.representedObject as? Choice)?.perform()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        menu.removeAllItems()
+        let current = session
+        func action(_ title: String, _ icon: String = "", at parent: NSMenu? = nil,
+                    _ perform: @escaping (NativeApp) -> Void) {
+            let item = (parent ?? menu).addItem(withTitle:title,action:#selector(invokeChoice(_:)),keyEquivalent:"")
+            item.target = self
+            item.representedObject = Choice { [weak self] in
+                guard let self, self.session == current else { return }
+                perform(self)
+            }
+            if !icon.isEmpty { item.image = NSImage(systemSymbolName:icon,accessibilityDescription:nil) }
+        }
+        func heading(_ text: String) {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(.sectionHeader(title:text))
+        }
+
+        if !active {
+            action("Share Windows…","rectangle.on.rectangle") { $0.startPage(join:false) }
+            action("Join…","person.badge.plus") { $0.startPage(join:true) }
+            action("Try on This Mac…","macwindow.on.rectangle") { owner in
+                owner.startPage(join:false)
+                owner.beginDemo()
+            }
+        } else {
+            if let host = room, let hub {
+                if request != nil { action("Review Join Request…","person.badge.plus") { $0.showPanel() } }
+                if !demo && host.members.count < 6 && request == nil {
+                    action("Invite Someone…","person.badge.plus") { $0.showInvite() }
+                }
+                if hub.surfaces.count < Surface.limit && sharing?.examples.isEmpty == true {
+                    action(hub.surfaces.isEmpty ? "Share Window…" : "Share Another Window…","plus.rectangle") { $0.choose() }
+                }
+                if demo && hub.surfaces.isEmpty { action("Open Examples","rectangle.on.rectangle") { $0.examples() } }
+                let people = host.members.values.filter { $0.id > 0 }.sorted { $0.id < $1.id }
+                if !people.isEmpty {
+                    heading(demo ? "On this Mac" : "People")
+                    for p in people {
+                        let active = hub.controls(p.id)
+                        let label = "\(p.name) · \(active ? "Can interact" : "View only")"
+                        let sub = NSMenu(title:label)
+                        let row = menu.addItem(withTitle:label,action:nil,keyEquivalent:"")
+                        row.image = NSImage(systemSymbolName:active ? "cursorarrow.click.2" : "eye",accessibilityDescription:nil)
+                        row.submenu = sub
+                        action(active ? "Revoke Interaction" : "Allow Interaction…", at:sub) { owner in
+                            guard owner.hub?.controls(p.id) == active else { return }
+                            owner.confirmControl(p.id)
+                        }
+                        if !demo { action("Remove from Session",at:sub) { $0.room?.remove(p.id) } }
+                    }
+                    if people.contains(where:{hub.controls($0.id)}) {
+                        action("Revoke All Interaction","hand.raised") { $0.hub?.revokeAll() }
+                    }
+                }
+                if !hub.surfaces.isEmpty {
+                    heading("Stop sharing")
+                    for surface in hub.surfaces.values.sorted(by:{ $0.id < $1.id }) {
+                        action(surface.title,"stop.circle") { $0.sharing?.stop(surface.id) }
+                    }
+                    if hub.surfaces.count > 1 {
+                        action("Stop Sharing All Windows","rectangle.stack.badge.minus") { $0.sharing?.stopAll() }
+                    }
+                }
+            }
+            if let windows, !windows.windows.isEmpty {
+                heading("Open windows")
+                for remote in windows.windows.values.sorted(by:{ $0.info.id < $1.info.id }) {
+                    let id = remote.info.id
+                    action(remote.info.title, remote.hidden ? "macwindow.badge.plus" : "macwindow") { owner in
+                        NSApp.activate(ignoringOtherApps:true)
+                        owner.windows?.windows[id]?.present()
+                    }
+                }
+            } else if room == nil || demo {
+                action(step == .connected ? "Session Details…" : "Show Connection…","person.2") { $0.showPanel() }
+            }
+            menu.addItem(.separator())
+            action(room != nil ? "End Session" : "Leave Session","xmark.circle") { $0.end() }
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle:"Quit Twinpoint",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+    }
+}

@@ -4,45 +4,6 @@ import CoreImage
 import CoreMedia
 import ApplicationServices
 
-struct WindowTarget {
-    let pid: pid_t
-    let id: CGWindowID
-    let app: String
-    let bundle: String
-    var bounds: CGRect
-
-    static func rect(_ info: [String: Any]) -> CGRect? {
-        guard let dict = info[kCGWindowBounds as String] as? [String: Any] else { return nil }
-        return CGRect(dictionaryRepresentation: dict as CFDictionary)
-    }
-
-    func geometry() -> CGRect? {
-        guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-              let first = list.first, first[kCGWindowOwnerPID as String] as? Int32 == pid,
-              first[kCGWindowNumber as String] as? UInt32 == id else { return nil }
-        return Self.rect(first)
-    }
-
-    // Refuse to draw on top of an unrelated window or to send it an action.
-    func unobstructed(overlay: Int) -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
-        for info in list {
-            guard let wid = info[kCGWindowNumber as String] as? Int else { continue }
-            if wid == overlay { continue }
-            if wid == Int(id) { return info[kCGWindowOwnerPID as String] as? Int32 == pid && Self.rect(info) == bounds }
-            guard let rect = Self.rect(info), rect.intersects(bounds.insetBy(dx: 2, dy: 2)),
-                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
-            // Ignore the OS cursor, which is above the normal window hierarchy.
-            if (info[kCGWindowLayer as String] as? Int ?? 0) >= CGWindowLevelForKey(.cursorWindow) { continue }
-            return false
-        }
-        return false
-    }
-
-
-}
-
 final class Capture: NSObject, SCContentSharingPickerObserver, SCStreamDelegate, SCStreamOutput {
     private let picker = SCContentSharingPicker.shared
     private var picking = false

@@ -44,6 +44,8 @@ final class WindowInteraction<Surface: WindowSurface> {
         taps.removeAll()
     }
 
+    func selectedField(for id: Int) -> Surface.Element? { fields[id] }
+
     func apply(_ input: WindowInput, by id: Int, to surface: Surface) -> String? {
         let bounds=surface.bounds
         let now=ProcessInfo.processInfo.systemUptime

@@ -61,7 +61,9 @@ struct TextChange: Equatable {
             TextChange(selection:NSRange(location:start,length:end-start),insert:nil)
         }
         switch input {
-        case .text(let char): return replace(char)
+        case .text(let char):
+            guard multiline || char.rangeOfCharacter(from:.newlines) == nil else { return nil }
+            return replace(char)
         case .edit(let key, let extend):
             let prev = lo==0 ? 0 : text.rangeOfComposedCharacterSequence(at:lo-1).location
             let next = hi==text.length ? hi : NSMaxRange(text.rangeOfComposedCharacterSequence(at:hi))

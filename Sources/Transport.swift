@@ -165,12 +165,14 @@ struct Invitation: Equatable {
 }
 
 // All callbacks and session mutations are serial on the main queue. Each TLS
-// record stream carries big-endian UInt32 length + one UTF-8 JSON object.
+// record stream carries a big-endian UInt32 length and a JSON object.
+// A v4 guest also accepts typed binary images after admission.
 final class Link {
     let connection: NWConnection
     let maxIncoming: Int
     var onReady: (() -> Void)?
     var onMessage: ((Message) -> Void)?
+    var onImage: ((Data) -> Void)?
     var onClose: ((String) -> Void)?
     private(set) var closed = false
     private var pending = 0
@@ -223,8 +225,14 @@ final class Link {
             if now - self.interval >= 1 { self.count = 0; self.interval = now }
             self.count += 1
             guard self.count <= (self.maxIncoming > 16_384 ? 1800 : 220),
-                  let data, data.count == size,
-                  let object = try? JSONSerialization.jsonObject(with: data) as? Message,
+                  let data, data.count == size else { self.close(); return }
+            if data.first == 0x84, let image = self.onImage {
+                self.lastRead = now
+                image(data)
+                self.readHeader()
+                return
+            }
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? Message,
                   object["t"] is String else { self.close(); return }
             self.lastRead = now
             self.onMessage?(object)
@@ -292,5 +300,6 @@ final class Link {
         onClose = nil
         onReady = nil
         onMessage = nil
+        onImage = nil
     }
 }

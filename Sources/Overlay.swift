@@ -7,6 +7,25 @@ final class MarkerOverlay {
     private let view = MarkerView(frame: .zero)
     var number: Int { panel?.windowNumber ?? -1 }
     var visible: Bool { panel?.isVisible ?? false }
+    var hasPointers: Bool { !view.cursors.isEmpty }
+
+    func point(_ member: Member, _ p: CGPoint?) {
+        view.point(member, p)
+        if !hasPointers { hide() }
+    }
+
+    func remove(_ id: Int) {
+        view.cursors[id] = nil
+        view.needsDisplay = true
+        if !hasPointers { hide() }
+    }
+
+    func clip(_ covered: [CGRect]) {
+        if view.covered != covered {
+            view.covered = covered
+            view.needsDisplay = true
+        }
+    }
 
     func present(_ bounds: CGRect) {
         guard let top = NSScreen.screens.first?.frame.maxY else { return }
@@ -61,12 +80,19 @@ final class MarkerOverlay {
     }
 }
 
-private final class MarkerView: NSView {
+final class MarkerView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     var cursors = [Int: (Member, [Double], TimeInterval)]()
     var pings = [Int: (Member, [Double], TimeInterval)]()
     var lines = [Line]()
+    var covered = [CGRect]()
+    func point(_ member: Member, _ p: CGPoint?) {
+        if let p {
+            cursors[member.id] = (member,[p.x,p.y],Date.timeIntervalSinceReferenceDate)
+        } else { cursors[member.id] = nil }
+        needsDisplay = true
+    }
     private let colors: [NSColor] = [0x087F72,0xD75430,0x7355CD,0x2469CA,0xB73074,0x937016].map { n in
         NSColor(srgbRed: CGFloat(n >> 16) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1)
     }
@@ -82,6 +108,14 @@ private final class MarkerView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.clear.setFill()
         dirtyRect.fill(using: .copy)
+        // Use a separate subtraction for each occluder so two overlapping
+        // windows never expose a cursor in the intersection.
+        for rect in covered {
+            let path = NSBezierPath(rect:bounds)
+            path.append(NSBezierPath(rect:rect.intersection(bounds)))
+            path.windingRule = .evenOdd
+            path.addClip()
+        }
         func point(_ p: [Double]) -> CGPoint { CGPoint(x: p[0]*bounds.width, y: p[1]*bounds.height) }
         for line in lines where !line.points.isEmpty {
             let path = NSBezierPath()

@@ -1,5 +1,7 @@
 # Direct Internet rooms
 
+For the native window app, use [the 0.4 connection instructions](windows.md#connect-two-macs). Its **Share → Internet** option uses the same underlying transport described here. The screens and instructions below describe the 0.3 client. Use the same version on both Macs.
+
 Each guest connects to the host Mac. The host distributes the board, renders the shared window or VM once, and checks every participant's actions. Guests do not route traffic for each other. The room stops when the host leaves.
 
 ## Pair two computers
