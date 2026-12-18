@@ -21,7 +21,7 @@ enum NativeTicket {
     }
 }
 
-final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
+@MainActor final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var step: PanelStep = .start
     @Published var name = ""
     @Published var invite = ""
@@ -37,6 +37,9 @@ final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var message = ""
     @Published var problem = false
     @Published var networks = [String]()
+    @Published private(set) var updateVersion: String?
+    let updates = UpdateChecker()
+    private static let reviewedKey = "permissions.reviewed"
     private var addresses = [[String:String]]()
     private(set) var room: HostRoom?
     private(set) var guest: GuestRoom?
@@ -72,8 +75,56 @@ final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
         #if NATIVE_TEST
         runNativeTests(self)
         #else
+        updates.onChange = { [weak self] in
+            guard let self else { return }
+            self.updateVersion = self.updates.available
+            self.updateStatus()
+        }
+        updates.onManualResult = { [weak self] result in self?.showUpdateResult(result) }
+        if UserDefaults.standard.bool(forKey:Self.reviewedKey) {
+            startUpdates()
+        } else {
+            step = .permissions
+        }
         showPanel()
         #endif
+    }
+
+    private func startUpdates() {
+        updateVersion = updates.available
+        updates.start()
+        updateStatus()
+    }
+
+    private func showUpdateResult(_ text:String) {
+        let alert = NSAlert()
+        alert.messageText = "Twinpoint updates"
+        alert.informativeText = text
+        let available = updates.available
+        if available != nil { alert.addButton(withTitle:"View on GitHub") }
+        alert.addButton(withTitle:available == nil ? "OK" : "Later")
+        let owner = sharing
+        let paused = owner?.paused ?? false
+        owner?.paused = true
+        let result = alert.runModal()
+        owner?.paused = paused
+        if result == .alertFirstButtonReturn, available != nil { updates.openRelease() }
+    }
+
+    func reviewPermissions() {
+        guard !active else { return }
+        step = .permissions
+        report("")
+        showPanel()
+    }
+
+    func finishPermissions() {
+        guard step == .permissions else { return }
+        #if !NATIVE_TEST
+        UserDefaults.standard.set(true,forKey:Self.reviewedKey)
+        startUpdates()
+        #endif
+        startPage(join:joinMode)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -83,7 +134,7 @@ final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
         } else { showPanel() }
         return true
     }
-    func applicationWillTerminate(_ notification: Notification) { end() }
+    func applicationWillTerminate(_ notification: Notification) { updates.stop(); end() }
     @objc private func privacyStop() { if active { end() } }
 
     func refreshNetworks() {
@@ -122,6 +173,9 @@ final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
         guard !active else { return }
         refreshNetworks()
         joinMode = join
+        #if !NATIVE_TEST
+        guard UserDefaults.standard.bool(forKey:Self.reviewedKey) else { reviewPermissions(); return }
+        #endif
         step = .start
         report("")
         showPanel()
@@ -135,7 +189,7 @@ final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
     func beginHost() { openHost(localTest:false) }
 
     private func openHost(localTest: Bool) {
-        guard !active else { return }
+        guard !active, step != .permissions else { return }
         let direct = !localTest && (route == "internet" || route == "ipv6")
         guard localTest || direct || networks.contains(route) else {
             report("Choose an available local network.",error:true)
@@ -219,12 +273,14 @@ final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func ensurePermission() -> Bool {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        guard AXIsProcessTrustedWithOptions([key:true] as CFDictionary) else {
+        let access = HostAccess.current()
+        guard access.accessibility else {
+            access.request()
             report("Enable Twinpoint in System Settings → Privacy & Security → Accessibility, then choose Allow Interaction again. You can also start with View Only.",error:true)
             showPanel()
             return false
         }
+        if !access.pointer { access.request() }
         return true
     }
 
@@ -294,9 +350,12 @@ final class NativeApp: NSObject, NSApplicationDelegate, ObservableObject {
         if canCopy {
             let seconds = max(0.1,Double(event.num("expires"))-Date().timeIntervalSince1970)
             expiry = Timer.scheduledTimer(withTimeInterval:seconds,repeats:false) { [weak self] _ in
-                self?.canCopy = false
-                self?.clearClipboard()
-                self?.report("This invite expired. Create a new one.",error:true)
+                // scheduledTimer is installed on this main run loop.
+                MainActor.assumeIsolated {
+                    self?.canCopy = false
+                    self?.clearClipboard()
+                    self?.report("This invite expired. Create a new one.",error:true)
+                }
             }
         }
     }

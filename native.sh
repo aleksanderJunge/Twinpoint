@@ -61,8 +61,10 @@ else
     lab="$out/Window Lab.app"
     mkdir -p "$lab/Contents/MacOS"
     cp Examples/WindowLab.plist "$lab/Contents/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.4.0' "$lab/Contents/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 4' "$lab/Contents/Info.plist"
+    for key in CFBundleShortVersionString CFBundleVersion; do
+        value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$app/Contents/Info.plist")"
+        /usr/libexec/PlistBuddy -c "Set :$key $value" "$lab/Contents/Info.plist"
+    done
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier local.twinpoint.windows.lab' "$lab/Contents/Info.plist"
     lipo -create "${labs[@]}" -output "$lab/Contents/MacOS/WindowLab"
     codesign --force --sign - --timestamp=none "$lab"

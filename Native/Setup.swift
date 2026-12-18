@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-enum PanelStep { case start, invite, joining, approval, connected }
+enum PanelStep { case permissions, start, invite, joining, approval, connected }
 
 struct Request {
     let id: Int
@@ -17,6 +17,7 @@ struct Setup: View {
 
     private var headline: String {
         switch app.step {
+        case .permissions: return "Set up Twinpoint"
         case .start: return "Twinpoint"
         case .invite: return "Invite someone"
         case .joining: return app.code.isEmpty ? "Connecting" : "Check the code"
@@ -37,6 +38,7 @@ struct Setup: View {
                 Spacer(minLength:0)
             }
             switch app.step {
+            case .permissions: PermissionSetup(app:app)
             case .start: launch
             case .invite: invitation
             case .joining: joining
@@ -60,6 +62,7 @@ struct Setup: View {
 
     private var subtitle: String {
         switch app.step {
+        case .permissions: return "Choose the access you need on this Mac. You can revisit Permissions in the menu bar."
         case .start: return app.joinMode ? "Open someone’s windows on this Mac." : "Share selected windows. Keep working as usual."
         case .invite: return app.online ? "Send a single-use invite privately. It lasts five minutes." : "Send a private invitation to someone on this network."
         case .joining:
@@ -71,6 +74,10 @@ struct Setup: View {
     }
 
     @ViewBuilder private var launch: some View {
+        if let version = app.updateVersion {
+            Button("Twinpoint \(version) is available on GitHub ↗") { app.updates.openRelease() }
+                .buttonStyle(.link).controlSize(.regular)
+        }
         Picker("Session",selection:$app.joinMode) {
             Text("Share").tag(false)
             Text("Join").tag(true)

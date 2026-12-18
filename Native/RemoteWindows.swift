@@ -262,7 +262,11 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
 
     func action(_ op: String, _ data: Message = [:]) {
         guard interactive, frameID > 0, !hidden else {
-            if !interactive && op == "down" { view.notice("View only. The host can enable interaction in the menu bar.") }
+            if !hidden && (op == "down" || op == "wheel") {
+                if !info.interactive { view.notice("View only. Twinpoint restricts interaction with this app.") }
+                else if !interactive { view.notice("View only. The host can enable interaction in the menu bar.") }
+                else { view.notice("Wait for the first picture before trying again.") }
+            }
             return
         }
         var packet = data

@@ -59,9 +59,20 @@ func require(_ passed: Bool, _ detail: String) {
 
 @MainActor private func runWindows(_ host: NativeApp) async throws {
     frameChecks()
+    updateChecks()
+    gestureFeedbackChecks()
+    await hitChecks()
     try await peopleChecks()
     host.name = "Alex"
-    host.showPanel()
+    require(!HostAccess(accessibility:false,pointer:true).ready &&
+            !HostAccess(accessibility:true,pointer:false).ready &&
+            HostAccess(accessibility:true,pointer:true).ready,"Host permission status checks both kinds of access")
+    host.reviewPermissions()
+    host.beginDemo()
+    require(host.step == .permissions && !host.active,"Setup comes before opening any connection")
+    try await snapshot(host.panel!,"permissions")
+    host.finishPermissions()
+    require(host.step == .start && !host.active,"Continue without host permissions for joining and examples")
     try await snapshot(host.panel!,"setup")
     host.beginHost()
     await waitFor("Direct room created on loopback") { host.testInvite != nil }

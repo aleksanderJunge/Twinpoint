@@ -1,8 +1,15 @@
-Twinpoint 0.4.0     •     Mac to Mac
+Twinpoint 0.4.1     •     Mac to Mac
 Apple silicon or Intel, macOS 15.2 or later
 
 Open Twinpoint.app. The pointer icon in your menu bar stays available
 after you close the setup panel.
+
+First launch
+    For interactive hosting, request Accessibility. Return to Twinpoint
+    and use Check Again. If Pointer access appears, request it too.
+    For the same Wi-Fi or Ethernet, request Local Network access.
+    Joining or trying the examples? You can skip host permissions.
+    Choose Continue. Reopen Permissions from the menu before a session.
 
 Try it alone
     Choose Try on this Mac → Open Examples.
@@ -27,8 +34,14 @@ Interaction
     The separate Examples/Window Lab.app is a safe first document to try.
     Press ⌘N there to make a second example window.
 
+Updates
+    The menu bar shows an arrow when a newer stable version is available.
+    Use Check for Updates or turn off daily GitHub checks in that menu.
+    Install an update between sessions. For the 0.4.1 click fixes,
+    update the host and create a new invite.
+
 Read Guide.md for permissions, limits, troubleshooting and privacy.
 This is an ad-hoc signed prototype without Apple notarization. macOS
 may block a download. Source and checksums are on the release page.
 
-https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.0
+https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.1

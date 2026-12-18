@@ -16,6 +16,11 @@ protocol WindowSurface {
     func adjust(_ element: Element, to point: CGPoint) -> Bool
     func scroll(_ element: Element, at: CGPoint, amount: Int) -> Bool
     func gesture(_ element: Element, points: [CGPoint], clicks: Int) -> Bool
+    var gestureFailure: String? { get }
+}
+
+extension WindowSurface {
+    var gestureFailure: String? { nil }
 }
 
 final class WindowInteraction<Surface: WindowSurface> {
@@ -109,14 +114,20 @@ final class WindowInteraction<Surface: WindowSurface> {
                 }
                 let previous=taps[id]
                 let double=previous.map{ now-$0.0<0.43 && hypot(d.start.x-$0.1.x,d.start.y-$0.1.y)<4 } ?? false
-                taps[id]=d.path.count==1 && !double ? (now,q):nil
-                if !surface.gesture(d.element,points:d.path,clicks:double ? 2:1) {return front}
+                taps[id]=nil
+                guard surface.gesture(d.element,points:d.path,clicks:double ? 2:1) else {
+                    return surface.gestureFailure ?? front
+                }
+                if d.path.count==1 && !double { taps[id]=(now,q) }
             case .unavailable: return blocked
             }
             return nil
         case .wheel(let p,let amount):
             guard let q=local(p), let element=surface.hit(q) else{return blocked}
-            return surface.scroll(element,at:q,amount:amount) ? nil : "Scroll inside a supported area of the shared app."
+            guard surface.scroll(element,at:q,amount:amount) else {
+                return surface.gestureFailure ?? "Scroll inside a supported area of the shared app."
+            }
+            return nil
         case .edit, .text:
             guard let field=fields[id], surface.kind(field) == .text else{
                 fields[id]=nil

@@ -170,6 +170,7 @@ struct Invitation: Equatable {
 final class Link {
     let connection: NWConnection
     let maxIncoming: Int
+    private let maxMessages: Int
     var onReady: (() -> Void)?
     var onMessage: ((Message) -> Void)?
     var onImage: ((Data) -> Void)?
@@ -187,9 +188,12 @@ final class Link {
     private var lastFrame: (Int, Double)?
     private var previousFrame: (Int, Double)?
 
-    init(_ connection: NWConnection, incoming: Int = 16_384) {
+    init(_ connection: NWConnection, incoming: Int = 16_384, nativeHost: Bool = false) {
         self.connection = connection
         maxIncoming = incoming
+        // Six native windows can produce 144 frame receipts per second
+        // in addition to the guest's separately bounded actions and motion.
+        maxMessages = incoming > 16_384 ? 1800 : (nativeHost ? 400 : 220)
     }
 
     func start() {
@@ -224,7 +228,7 @@ final class Link {
             let now = Date.timeIntervalSinceReferenceDate
             if now - self.interval >= 1 { self.count = 0; self.interval = now }
             self.count += 1
-            guard self.count <= (self.maxIncoming > 16_384 ? 1800 : 220),
+            guard self.count <= self.maxMessages,
                   let data, data.count == size else { self.close(); return }
             if data.first == 0x84, let image = self.onImage {
                 self.lastRead = now

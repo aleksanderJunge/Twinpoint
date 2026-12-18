@@ -40,8 +40,13 @@ private final class TestVisitor {
     let hub = WindowHub(room)
     var requests = [Message]()
     var actions = [Int:Int]()
+    var pointerWindows = [Int:Int]()
     room.sendUI = { m in if m.str("t") == "room" { requests = m["requests"] as? [Message] ?? [] } }
     hub.onInput = { surface, id, _ in actions[surface] = id; return nil }
+    hub.onPoint = { surface,member,_ in pointerWindows[member.id] = surface }
+    hub.onClearPointer = { surface,id in
+        if pointerWindows[id] == surface { pointerWindows[id] = nil }
+    }
     room.start()
     defer { room.stop() }
     await waitFor("Private Mac-only TLS listener") { room.invitation != nil }
@@ -86,10 +91,36 @@ private final class TestVisitor {
         actions[1] == alex.id && actions[2] == sam.id
     }
     require(actions[3] == nil && !hub.controls(viewer.id) && hub.surfaces.count == 6,"View-only peers cannot escalate or stop sharing")
+    await waitFor("View-only pointer reaches host independently of an edit rejection") {
+        pointerWindows[viewer.id] == 3 && hub.status(viewer.id)?.lastRejection == "View only"
+    }
+    let alexActions = hub.status(alex.id)?.actions ?? 0
+    let alexPoints = hub.status(alex.id)?.pointers ?? 0
+    for _ in 0..<160 {
+        alex.client.event(["t":"pointer","s":1,"v":1,"x":0.44,"y":0.63])
+    }
+    alex.click(4)
+    await waitFor("Pointer traffic does not revoke interaction or consume the action budget") {
+        actions[4] == alex.id && hub.controls(alex.id)
+    }
+    require(hub.status(alex.id)?.actions == alexActions+1 && (hub.status(alex.id)?.pointers ?? 0) > alexPoints+1 &&
+            hub.status(alex.id)?.accepted == 2, "Host counts pointer delivery separately from successful actions")
+    alex.client.event(["t":"action","op":"down","s":4,"v":1,"n":999,"grant":alex.grant,"x":0.8,"y":0.6])
+    await waitFor("An invalid picture rejects input without hiding the guest marker") {
+        hub.status(alex.id)?.lastRejection != nil && pointerWindows[alex.id] == 4
+    }
+    require(hub.status(alex.id)?.accepted == 2,"A rejected input is never counted as delivered")
+    viewer.client.event(["t":"gone","s":3,"v":1])
+    await waitFor("Leaving the window clears only that pointer") {
+        pointerWindows[viewer.id] == nil && pointerWindows[alex.id] == 4
+    }
+    hub.resize(2,to:CGSize(width:480,height:360))
+    require(pointerWindows[sam.id] == nil && pointerWindows[alex.id] == 4,"Resizing removes only affected markers")
     room.remove(alex.id)
     await waitFor("Removing a participant revokes just their grant") {
         alex.ended && !hub.controls(alex.id) && hub.controls(sam.id) && room.members.count == 5
     }
+    require(pointerWindows[alex.id] == nil && hub.status(alex.id) == nil,"Guest removal clears its marker and counters")
     hub.revokeAll()
     await waitFor("Revoke All reaches remaining guest") { sam.grant == 3 && !hub.controls(sam.id) }
     room.stop()

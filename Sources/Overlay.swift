@@ -1,5 +1,16 @@
 import AppKit
 
+extension WindowTarget {
+    // CG and AX points start at the top left of the primary display.
+    // AppKit's mouse hit test starts at its bottom left and respects
+    // click-through panels, transparent regions and other displays.
+    func receivesMouse(at point: CGPoint) -> Bool {
+        guard id != 0, bounds.contains(point), let top = NSScreen.screens.first?.frame.maxY else { return false }
+        let screen = CGPoint(x:point.x, y:top-point.y)
+        return NSWindow.windowNumber(at:screen, belowWindowWithWindowNumber:0) == Int(id)
+    }
+}
+
 // Draw in a separate, click-through window. ScreenCaptureKit captures only the
 // chosen app window, so the marks don't get encoded back into the video.
 final class MarkerOverlay {
@@ -16,8 +27,23 @@ final class MarkerOverlay {
 
     func remove(_ id: Int) {
         view.cursors[id] = nil
+        view.occluded.remove(id)
         view.needsDisplay = true
         if !hasPointers { hide() }
+    }
+
+    func visibleTips(in target: WindowTarget) -> [CGPoint] {
+        view.expire()
+        var hidden = Set<Int>()
+        var visible = [CGPoint]()
+        let frame = target.bounds
+        for (id, (_,p,_)) in view.cursors {
+            let tip = CGPoint(x:frame.minX+p[0]*frame.width, y:frame.minY+p[1]*frame.height)
+            if target.receivesMouse(at:tip) { visible.append(tip) }
+            else { hidden.insert(id) }
+        }
+        if hidden != view.occluded { view.occluded = hidden; view.needsDisplay = true }
+        return visible
     }
 
     func clip(_ covered: [CGRect]) {
@@ -74,6 +100,7 @@ final class MarkerOverlay {
     func clear() {
         hide()
         view.cursors = [:]
+        view.occluded.removeAll()
         view.pings = [:]
         view.lines = []
         view.needsDisplay = true
@@ -87,6 +114,7 @@ final class MarkerView: NSView {
     var pings = [Int: (Member, [Double], TimeInterval)]()
     var lines = [Line]()
     var covered = [CGRect]()
+    var occluded = Set<Int>()
     func point(_ member: Member, _ p: CGPoint?) {
         if let p {
             cursors[member.id] = (member,[p.x,p.y],Date.timeIntervalSinceReferenceDate)
@@ -135,7 +163,7 @@ final class MarkerView: NSView {
             path.lineWidth = 4
             path.stroke()
         }
-        for (member, p, _) in cursors.values {
+        for (member, p, _) in cursors.values where !occluded.contains(member.id) {
             let c = point(p), color = colors[member.color]
             let arrow = NSBezierPath()
             arrow.move(to: c)

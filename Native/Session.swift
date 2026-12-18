@@ -66,19 +66,32 @@ struct ImagePacket {
 // Each guest keeps just the most recent unsent image of each window.
 // A delayed acknowledgement on one window cannot replace a different one.
 final class WindowFeed {
+    private struct Delivery {
+        let number: Int
+        let size: Int
+        var supersededAt: TimeInterval?
+    }
     private var queued = [Int:ImagePacket]()
     private var order = [Int]()
-    private var pending = [Int:(number:Int, size:Int)]()
-    private(set) var visible = [Int:Int]()
+    private var pending = [Int:Delivery]()
+    private var displayed = [Int:Delivery]()
     private(set) var paused = Set<Int>()
     private var bytes = 0
     private let write: (Data) -> Void
 
     init(write: @escaping (Data) -> Void) { self.write = write }
 
-    func offer(_ frame: ImagePacket) {
+    // Only the first newer image starts the clock. A still document can
+    // remain current indefinitely. A late ACK can't revive an obsolete view.
+    func offer(_ frame: ImagePacket, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let id = frame.surface
         guard !paused.contains(id) else { return }
+        if let seen = displayed[id], seen.number < frame.number, seen.supersededAt == nil {
+            displayed[id]?.supersededAt = now
+        }
+        if let sent = pending[id], sent.number < frame.number, sent.supersededAt == nil {
+            pending[id]?.supersededAt = now
+        }
         if queued[id] == nil { order.append(id) }
         queued[id] = frame
         flush()
@@ -87,14 +100,21 @@ final class WindowFeed {
     func acknowledge(_ id: Int, _ number: Int) {
         guard pending[id]?.number == number, let sent = pending.removeValue(forKey: id) else { return }
         bytes -= sent.size
-        visible[id] = number
+        displayed[id] = sent
         flush()
+    }
+
+    func accepts(_ id: Int, frame: Int, latest: Int, now: TimeInterval) -> Bool {
+        guard frame > 0, let seen = displayed[id], seen.number == frame, !paused.contains(id) else { return false }
+        if frame == latest { return seen.supersededAt == nil }
+        guard frame < latest, let changed = seen.supersededAt else { return false }
+        return (0...1.5).contains(now-changed)
     }
 
     func forget(_ id: Int, pause: Bool = false) {
         if let old = pending.removeValue(forKey:id) { bytes -= old.size }
         queued[id] = nil
-        visible[id] = nil
+        displayed[id] = nil
         order.removeAll { $0 == id }
         if pause { paused.insert(id) } else { paused.remove(id) }
         flush()
@@ -106,11 +126,34 @@ final class WindowFeed {
             guard next.bytes.count + bytes <= 3_000_000 else { break }
             order.removeAll { $0 == id }
             queued[id] = nil
-            pending[id] = (next.number, next.bytes.count)
+            pending[id] = Delivery(number:next.number,size:next.bytes.count)
             bytes += next.bytes.count
             write(next.bytes)
         }
     }
+}
+
+// Host-only, per-connection diagnostics. Never retain a point, key, field
+// value, window title or app-provided error message in the counters.
+struct GuestStatus {
+    fileprivate enum Rejection: String {
+        case changed = "Window changed"
+        case hidden = "Window paused"
+        case access = "View only"
+        case unsupported = "Window does not support interaction"
+        case grant = "Access changed"
+        case rate = "Input rate exceeded"
+        case stale = "Waiting for a current picture"
+        case focus = "Click in this window first"
+        case copy = "No copyable selection"
+        case invalid = "Unsupported input"
+        case declined = "App did not accept input"
+    }
+    fileprivate(set) var pointers = 0
+    fileprivate(set) var actions = 0
+    fileprivate(set) var accepted = 0
+    fileprivate var rejection: Rejection?
+    var lastRejection: String? { rejection?.rawValue }
 }
 
 private final class Listener {
@@ -119,6 +162,8 @@ private final class Listener {
     var grant = 0
     var inputStart = 0.0
     var actions = 0
+    var motions = 0
+    var status = GuestStatus()
     var lastWarning = -100.0
     var pointer: Int?
     var focus: Int?
@@ -134,6 +179,7 @@ final class WindowHub {
     private(set) var surfaces = [Int:Surface]()
     private var hostPointer: Int?
     var onPoint: (Int, Member, CGPoint?) -> Void = { _,_,_ in }
+    var onClearPointer: (Int, Int) -> Void = { _,_ in }
     var onReset: (Int, Int) -> Void = { _,_ in }
     var onInput: (Int, Int, WindowInput) -> String? = { _,_,_ in "Input is unavailable." }
     var onCopy: (Int, Int) -> String? = { _,_ in nil }
@@ -148,6 +194,7 @@ final class WindowHub {
     }
 
     func controls(_ id: Int) -> Bool { peers[id]?.allowed == true }
+    func status(_ id: Int) -> GuestStatus? { peers[id]?.status }
 
     private func send(_ packet: Message, to id: Int) {
         guard let data = json(packet) else { return }
@@ -228,7 +275,10 @@ final class WindowHub {
         latest[id] = nil
         if hostPointer == id { hostPointer = nil }
         for (who, peer) in peers {
-            if peer.pointer == id { peer.pointer = nil }
+            if peer.pointer == id {
+                onClearPointer(id,who)
+                peer.pointer = nil
+            }
             if peer.focus == id { peer.focus = nil }
             onReset(id,who)
             peer.feed.forget(id, pause:!closing && peer.feed.paused.contains(id))
@@ -245,8 +295,10 @@ final class WindowHub {
     }
 
     private func clearPointer(_ s: Int, who: Int) {
+        // HostRoom already dropped a departing guest's Member before this
+        // callback. The overlay can still be cleared by session ID alone.
+        if who != 0 { onClearPointer(s,who) }
         guard let surface = surfaces[s] else { return }
-        if let member = room?.members[who] { onPoint(s,member,nil) }
         broadcast(["t":"marker","s":s,"v":surface.version,"who":who], except:who)
     }
 
@@ -259,8 +311,14 @@ final class WindowHub {
 
     private func receive(_ m: Message, from who: Int) {
         let id = m.num("s"), t = m.str("t")
-        guard let peer = peers[who], let member = room?.members[who],
-              let surface = surfaces[id], m.num("v") == surface.version else { return }
+        guard let peer = peers[who], let member = room?.members[who] else { return }
+        let op = m.str("op")
+        let action = t == "action" && op != "reset"
+        if action { peer.status.actions += 1 }
+        func reject(_ reason: GuestStatus.Rejection) {
+            if action { peer.status.rejection = reason }
+        }
+        guard let surface = surfaces[id], m.num("v") == surface.version else { reject(.changed); return }
         if t == "seen" {
             peer.feed.acknowledge(id, m.num("n"))
             return
@@ -280,34 +338,46 @@ final class WindowHub {
             if let frame = latest[id] { peer.feed.offer(frame) }
             return
         }
-        guard !peer.feed.paused.contains(id), t == "action" || t == "pointer" else { return }
+        guard t == "action" || t == "pointer" else { return }
+        guard !peer.feed.paused.contains(id) else { reject(.hidden); return }
         let now = ProcessInfo.processInfo.systemUptime
-        if now-peer.inputStart >= 1 { peer.inputStart = now; peer.actions = 0 }
-        peer.actions += 1
-        if peer.actions > 150 {
-            if peer.allowed { setAccess(who,allowed:false) }
-            return
+        if now-peer.inputStart >= 1 { peer.inputStart = now; peer.actions = 0; peer.motions = 0 }
+        // Bursty pointer travel may be dropped, but never spends a control
+        // event or revokes a grant. Actions still carry their own positions.
+        if t == "pointer" {
+            peer.motions += 1
+            guard peer.motions <= 90 else { return }
         }
         if let p = m.point {
             if let old = peer.pointer, old != id { clearPointer(old,who:who) }
             peer.pointer = id
+            peer.status.pointers += 1
             onPoint(id,member,CGPoint(x:p[0],y:p[1]))
             broadcast(["t":"marker","s":id,"v":surface.version,"x":p[0],"y":p[1],"who":who], except:who)
         }
-        guard t == "action", peer.allowed, surface.interactive, m.num("grant") == peer.grant else { return }
+        guard t == "action" else { return }
+        guard peer.allowed else { reject(.access); return }
+        guard surface.interactive else { reject(.unsupported); return }
+        guard m.num("grant") == peer.grant else { reject(.grant); return }
         func feedback(_ text: String) {
             guard now-peer.lastWarning > 1.1 else { return }
             peer.lastWarning = now
             send(["t":"feedback","s":id,"v":surface.version,"message":text],to:who)
         }
-        let op = m.str("op")
         if op == "reset" {
             onReset(id,who)
             if peer.focus == id { peer.focus = nil }
             return
         }
-        guard let picture = latest[id], let seen = peer.feed.visible[id], seen == m.num("n"),
-              picture.number-seen <= 12 else {
+        peer.actions += 1
+        if peer.actions > 150 {
+            reject(.rate)
+            setAccess(who,allowed:false)
+            return
+        }
+        guard let picture = latest[id], picture.version == surface.version,
+              peer.feed.accepts(id,frame:m.num("n"),latest:picture.number,now:now) else {
+            reject(.stale)
             onReset(id,who)
             feedback("The window changed. Try again when the picture updates.")
             return
@@ -316,6 +386,7 @@ final class WindowHub {
             if let old = peer.focus, old != id { onReset(old,who) }
             peer.focus = id
         } else if op != "wheel" && peer.focus != id {
+            reject(.focus)
             feedback("Click in this window first.")
             return
         }
@@ -323,17 +394,20 @@ final class WindowHub {
             let nonce = m.str("nonce")
             guard nonce.utf8.count == 24, let value = onCopy(id,who),
                   let text = PlainText.valid(value) else {
+                reject(.copy)
                 feedback("Select text in an editable field first.")
                 return
             }
             send(["t":"selection","s":id,"v":surface.version,"grant":peer.grant,"nonce":nonce,"text":text],to:who)
+            peer.status.accepted += 1
             return
         }
         let input: WindowInput?
         if op == "paste" { input = PlainText.valid(m.str("text")).map { .text($0) } }
         else { input = WindowInput.parse(m) }
-        guard let input else { onReset(id,who); return }
-        if let message = onInput(id,who,input) { feedback(message) }
+        guard let input else { reject(.invalid); onReset(id,who); return }
+        if let message = onInput(id,who,input) { reject(.declined); feedback(message) }
+        else { peer.status.accepted += 1 }
     }
 }
 

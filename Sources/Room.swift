@@ -133,7 +133,7 @@ final class HostRoom {
     private func connect(_ connection: NWConnection) {
         serial += 1
         let id = serial
-        let link = Link(connection)
+        let link = Link(connection,nativeHost:nativeWindows)
         let visitor = Visitor(link: link, id: id)
         guests[id] = visitor
         link.onMessage = { [weak self, weak visitor] m in

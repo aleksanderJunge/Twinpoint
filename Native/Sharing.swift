@@ -43,36 +43,42 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         self.room = room
         super.init()
         hub.onPoint = { [weak self] s, member, p in self?.sources[s]?.marker.point(member,p) }
+        hub.onClearPointer = { [weak self] s, who in self?.sources[s]?.marker.remove(who) }
         hub.onReset = { [weak self] s, who in
             self?.sources[s]?.interaction.reset(who)
-            self?.sources[s]?.marker.remove(who)
             self?.examples[s]?.reset(who)
         }
         hub.onInput = { [weak self] s, who, input in
             guard let self, let source = self.sources[s] else { return "Sharing has ended." }
-            if let sample = self.examples[s], !self.paused, !self.picking {
+            guard !self.paused, !self.picking else {
+                source.interaction.reset(who)
+                return self.picking ? "Wait for the host to finish choosing a window." : "Input is paused while the host reviews access."
+            }
+            if let sample = self.examples[s] {
                 return sample.controller.apply(input,by:who,to:sample)
             }
-            guard !self.paused, !self.picking, let window = self.resolve(source) else {
+            switch self.resolve(source) {
+            case .failure(let reason):
                 source.interaction.reset(who)
-                return "This window is unavailable. Check host permissions, open dialogs and window visibility."
+                return reason.message
+            case .success(let window):
+                return source.interaction.apply(input,by:who,to:window)
             }
-            return source.interaction.apply(input,by:who,to:window)
         }
         hub.onCopy = { [weak self] s, who in
             if let sample = self?.examples[s] { return sample.selection(who) }
             guard let self, !self.paused, !self.picking, let source = self.sources[s],
-                  let field = source.interaction.selectedField(for:who), let surface = self.resolve(source) else { return nil }
+                  let field = source.interaction.selectedField(for:who),
+                  case .success(let surface) = self.resolve(source) else { return nil }
             return surface.selection(field)
         }
     }
 
     private var markers: Set<Int> { Set(sources.values.map { $0.marker.number }.filter { $0 > 0 }) }
 
-    private func resolve(_ source: CapturedWindow) -> MacWindow? {
-        guard !source.resizing else { return nil }
-        return MacWindow(source.target, overlay:source.marker.number, preview:-1,
-                         independent:true, markers:markers)
+    private func resolve(_ source: CapturedWindow) -> Result<MacWindow,WindowControlFailure> {
+        guard !source.resizing else { return .failure(.moved) }
+        return MacWindow.resolve(target:source.target,overlay:source.marker.number,markers:markers)
     }
 
     func choose() {
@@ -295,25 +301,27 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
                       let index = recent.firstIndex(where: {
                           $0.id == Int(target.id) && $0.pid == target.pid && $0.rect == area
                       }) else { marker.hide(); continue }
+                let tips = marker.visibleTips(in:target)
+                guard !tips.isEmpty else { marker.hide(); continue }
                 let blockers = recent[..<index].compactMap { row -> CGRect? in
-                    guard row.rect.intersects(area) else { return nil }
+                    // An outline can cover the whole frame in the rectangle
+                    // list even where AppKit routes clicks to the original.
+                    guard row.rect.intersects(area), !tips.contains(where: { row.rect.contains($0) }) else { return nil }
                     return row.rect.intersection(area).offsetBy(dx:-area.minX,dy:-area.minY)
                 }
-                if blockers.contains(where: { $0.contains(CGRect(origin:.zero,size:area.size)) }) {
-                    marker.hide()
-                } else {
-                    marker.clip(blockers)
-                    marker.present(area)
-                }
+                marker.clip(blockers)
+                marker.present(area)
             }
         }
         guard connected, let main = NSScreen.screens.first else { return }
         let mouse = NSEvent.mouseLocation
         let p = CGPoint(x:mouse.x,y:main.frame.maxY-mouse.y)
-        if let row = recent.first(where: { $0.rect.contains(p) }),
+        let hit = NSWindow.windowNumber(at:mouse, belowWindowWithWindowNumber:0)
+        if let row = recent.first(where: { $0.id == hit && $0.rect.contains(p) }),
            let (id,source) = sources.first(where: {
                $0.value.target.pid == row.pid && Int($0.value.target.id) == row.id
-           }), !source.resizing, row.rect == source.target.bounds, !picking, !paused {
+           }), !source.resizing, row.rect == source.target.bounds, !picking, !paused,
+           row.rect == source.target.geometry() {
             let local = CGPoint(x:(p.x-row.rect.minX)/row.rect.width,y:(p.y-row.rect.minY)/row.rect.height)
             if id != lastID || local != lastPoint || now-lastCursor >= 2 {
                 hub.hostCursor(in:id,at:local)

@@ -51,8 +51,9 @@ extension NativeApp: NSMenuDelegate {
             control ? "cursorarrow.click.2" : "cursorarrow.rays",accessibilityDescription:"Twinpoint")
             ?? NSImage(systemSymbolName:"rectangle.on.rectangle",accessibilityDescription:"Twinpoint")
         button.imagePosition = .imageLeading
-        button.title = active ? (request != nil ? " •" : count > 0 ? " \(count)" : " ·") : ""
-        button.toolTip = "Twinpoint — \(title)"
+        let indicator = updateVersion == nil ? "" : " ↑"
+        button.title = (active ? (request != nil ? " •" : count > 0 ? " \(count)" : " ·") : "") + indicator
+        button.toolTip = "Twinpoint — \(title)" + (updateVersion.map { " · Update \($0) available" } ?? "")
         button.setAccessibilityLabel("Twinpoint")
     }
 
@@ -80,6 +81,7 @@ extension NativeApp: NSMenuDelegate {
         }
 
         if !active {
+            action("Permissions…","hand.raised") { $0.reviewPermissions() }
             action("Share Windows…","rectangle.on.rectangle") { $0.startPage(join:false) }
             action("Join…","person.badge.plus") { $0.startPage(join:true) }
             action("Try on This Mac…","macwindow.on.rectangle") { owner in
@@ -111,6 +113,14 @@ extension NativeApp: NSMenuDelegate {
                             owner.confirmControl(p.id)
                         }
                         if !demo { action("Remove from Session",at:sub) { $0.room?.remove(p.id) } }
+                        if let state = hub.status(p.id) {
+                            sub.addItem(.separator())
+                            let counts = "\(state.pointers) points · \(state.accepted) of \(state.actions) input events accepted"
+                            sub.addItem(withTitle:counts,action:nil,keyEquivalent:"")
+                            if let reason = state.lastRejection {
+                                sub.addItem(withTitle:"Last refusal · \(reason)",action:nil,keyEquivalent:"")
+                            }
+                        }
                     }
                     if people.contains(where:{hub.controls($0.id)}) {
                         action("Revoke All Interaction","hand.raised") { $0.hub?.revokeAll() }
@@ -141,6 +151,19 @@ extension NativeApp: NSMenuDelegate {
             menu.addItem(.separator())
             action(room != nil ? "End Session" : "Leave Session","xmark.circle") { $0.end() }
         }
+        menu.addItem(.separator())
+        if let version = updateVersion {
+            action("View Twinpoint \(version) on GitHub…","arrow.up.circle.fill") { $0.updates.openRelease() }
+        }
+        if updates.checking {
+            menu.addItem(withTitle:"Checking for Updates…",action:nil,keyEquivalent:"")
+        } else {
+            action("Check for Updates…","arrow.triangle.2.circlepath") { $0.updates.checkNow() }
+        }
+        action("Automatically Check for Updates") { owner in
+            owner.updates.automatic.toggle()
+        }
+        menu.items.last?.state = updates.automatic ? .on : .off
         menu.addItem(.separator())
         menu.addItem(withTitle:"Quit Twinpoint",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
     }

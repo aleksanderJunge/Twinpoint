@@ -127,7 +127,19 @@ final class RemoteView: NSView, NSTextInputClient {
         markers.cursors = markers.cursors.filter { ids.contains($0.key) }
         markers.needsDisplay = true
     }
-    func expire() { markers.expire() }
+    func expire() {
+        markers.expire()
+        let now = ProcessInfo.processInfo.systemUptime
+        // Keep a stationary pointer visible. Only refresh it while the
+        // guest is in this copy, and never through another app's window.
+        guard !dragging, now-lastMotion >= 2, let window, window.isKeyWindow,
+              window.isVisible, !window.isMiniaturized, picture != nil else { return }
+        let screen = NSEvent.mouseLocation
+        guard NSWindow.windowNumber(at:screen,belowWindowWithWindowNumber:0) == window.windowNumber,
+              let p = normalized(convert(window.convertPoint(fromScreen:screen),from:nil)) else { return }
+        lastMotion = now
+        remote?.pointer(p)
+    }
 
     func notice(_ text: String) {
         guard !text.isEmpty else { return }
@@ -136,7 +148,7 @@ final class RemoteView: NSView, NSTextInputClient {
         needsLayout = true
         noticeID += 1
         let current = noticeID
-        DispatchQueue.main.asyncAfter(deadline:.now()+2.6) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+(text.count > 50 ? 5 : 2.6)) { [weak self] in
             if self?.noticeID == current && self?.marked.isEmpty == true { self?.label.isHidden = true }
         }
     }
