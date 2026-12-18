@@ -61,6 +61,7 @@ func require(_ passed: Bool, _ detail: String) {
     frameChecks()
     updateChecks()
     gestureFeedbackChecks()
+    addressingChecks()
     await hitChecks()
     try await peopleChecks()
     host.name = "Alex"
@@ -71,6 +72,7 @@ func require(_ passed: Bool, _ detail: String) {
     host.beginDemo()
     require(host.step == .permissions && !host.active,"Setup comes before opening any connection")
     try await snapshot(host.panel!,"permissions")
+    await verificationChecks(host.panel!)
     host.finishPermissions()
     require(host.step == .start && !host.active,"Continue without host permissions for joining and examples")
     try await snapshot(host.panel!,"setup")
@@ -130,7 +132,15 @@ func require(_ passed: Bool, _ detail: String) {
         return (guest.windows?.windows[one]?.frameID ?? 0) > 0 && (guest.windows?.windows[two]?.frameID ?? 0) > 0
     }
     let winA = guest.windows!.windows[one]!, winB = guest.windows!.windows[two]!
-    require(host.panel?.isVisible == false && guest.panel?.isVisible == false,"Both setup panels disappear")
+    panelChecks(host,guest)
+    try await snapshot(host.panel!,"hosting")
+    host.showAccessCheck()
+    await waitFor("Host can check permissions while connected") { host.panel?.attachedSheet != nil }
+    try await snapshot(host.panel!.attachedSheet!,"access")
+    host.checkingAccess = false
+    await waitFor("Closing the check preserves the session") {
+        host.panel?.attachedSheet == nil && host.step == .connected && guest.openCount == 2
+    }
     require(winA.window.windowNumber != winB.window.windowNumber && winA.window.isVisible && winB.window.isVisible &&
             winA.window.styleMask.contains([.titled,.resizable,.miniaturizable,.closable]),"Separate movable native windows and local controls")
     let original = first.window.frame, other = winB.window.frame
@@ -209,6 +219,7 @@ func require(_ passed: Bool, _ detail: String) {
             beforeResizeB == winB.info && winB.frameID > 0, "Window B retains its own original revision, geometry and image")
     winA.window.performClose(nil)
     await waitFor("Closing A locally leaves host A and guest B open") { winA.hidden && first.window.isVisible && winB.window.isVisible && hub.surfaces.count == 2 }
+    require(guest.openCount == 1,"The panel counts open copies after a guest closes a document")
     winA.present()
     await waitFor("Reopen without a new share") { !winA.hidden && winA.frameID > 0 }
     winA.window.miniaturize(nil)
@@ -225,11 +236,12 @@ func require(_ passed: Bool, _ detail: String) {
     await waitFor("Closing the source retires only its copy") { guest.windows?.windows[newID] == nil && winB.window.isVisible }
     host.end()
     await waitFor("Teardown closes all guest windows and ends sharing") { !guest.active && !winB.window.isVisible && !host.active }
+    require(host.panel?.isVisible == true && host.step == .start,"Ending a session returns to the open panel")
     second.window.close()
     guest.hidePanel()
     host.beginDemo()
     await waitFor("Try on this Mac uses its own private authenticated guest") { host.demo && host.step == .connected && host.room?.members.count == 2 }
-    host.showPanel()
+    require(host.panel?.isVisible == true,"Demo session leaves the main window visible")
     try await snapshot(host.panel!,"try")
     host.examples()
     await waitFor("Two originals and two real guest windows without Accessibility") {
@@ -279,6 +291,7 @@ struct NativeTestApp {
         let app = NSApplication.shared
         let owner = NativeApp()
         app.setActivationPolicy(.accessory)
+        startAddressReceiverIfNeeded()
         app.delegate = owner
         withExtendedLifetime(owner) { app.run() }
     }

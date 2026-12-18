@@ -1,6 +1,21 @@
 import AppKit
 import ApplicationServices
 
+enum ControlPermission {
+    // The control pane was renamed on macOS 27.0–27.2.
+    static var pane: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        if version.majorVersion == 27 && version.minorVersion < 3 { return "Device Control and Data Access" }
+        return "Accessibility"
+    }
+
+    static func pointerAllowed(trusted:Bool, preflight:() -> Bool = CGPreflightPostEventAccess) -> Bool {
+        // A negative PostEvent answer can persist for the lifetime of a
+        // process. Do not seed that check while AX access is still pending.
+        trusted && preflight()
+    }
+}
+
 // These strings can be shown to the guest. Never include window titles,
 // other running apps, process IDs or the contents of an Accessibility node.
 enum WindowControlFailure: Error, Equatable {
@@ -8,7 +23,7 @@ enum WindowControlFailure: Error, Equatable {
 
     var message: String {
         switch self {
-        case .accessibility: return "The host needs to allow Twinpoint in Privacy & Security → Accessibility, then choose Allow Interaction again."
+        case .accessibility: return "The host needs to enable Twinpoint in Privacy & Security → \(ControlPermission.pane), then retry."
         case .restricted: return "This app is view only. Try sharing a Window Lab document instead."
         case .hidden: return "Ask the host to unminimise the shared window and bring it into view."
         case .moved: return "The window geometry changed. Wait for the picture to settle, then click again."
@@ -17,6 +32,70 @@ enum WindowControlFailure: Error, Equatable {
         case .unsupported: return "This window does not expose standard Mac controls. Try a Window Lab document."
         case .unavailable: return "Twinpoint couldn’t verify this window. Ask the host to bring it forward or share it again."
         }
+    }
+}
+
+// A process-directed CG mouse event with only the 'window under mouse'
+// fields has NSEvent.windowNumber == 0. AppKit must supply the destination
+// window number, and both Quartz screen and window coordinates must survive
+// transport. This adapter does not post anything or grant input access.
+enum WindowPointer {
+    // This coordinate setter is exported by CoreGraphics but isn't public
+    // SDK API. Resolve it optionally. If unavailable, fail closed rather
+    // than send a click to an unspecified window or the desktop.
+    private typealias SetLocal = @convention(c) (CGEvent, CGPoint) -> Void
+    private static let setLocal: SetLocal? = {
+        guard let library = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",RTLD_LAZY | RTLD_LOCAL),
+              let setter = dlsym(library,"CGEventSetWindowLocation") else { return nil }
+        return unsafeBitCast(setter,to:SetLocal.self)
+    }()
+    static var supported: Bool { setLocal != nil }
+
+    static func mouse(_ type:NSEvent.EventType, at point:CGPoint, target:WindowTarget,
+                      number:Int, clicks:Int) -> CGEvent? {
+        guard type == .leftMouseDown || type == .leftMouseUp || type == .leftMouseDragged ||
+                type == .mouseMoved, (1...2).contains(clicks),
+              (1...32767).contains(number), target.id > 0, target.bounds.contains(point),
+              let setLocal else { return nil }
+        let local = CGPoint(x:point.x-target.bounds.minX,y:point.y-target.bounds.minY)
+        let base = CGPoint(x:local.x,y:target.bounds.height-local.y)
+        guard let native = NSEvent.mouseEvent(with:type,location:base,modifierFlags:[],
+            timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:Int(target.id),
+            context:nil,eventNumber:number,clickCount:type == .mouseMoved ? 0 : clicks,
+            pressure:type == .leftMouseUp || type == .mouseMoved ? 0 : 1),
+              let event = native.cgEvent else { return nil }
+        event.flags = []
+        event.location = point
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(target.id))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(target.id))
+        // Setting the screen location clears the window location. Do this last.
+        setLocal(event,local)
+        guard event.location == point, NSEvent(cgEvent:event)?.windowNumber == Int(target.id) else { return nil }
+        return event
+    }
+
+    static func wheel(at point:CGPoint, target:WindowTarget, amount:Int) -> CGEvent? {
+        guard amount == -1 || amount == 1, let setLocal,
+              let event = mouse(.mouseMoved,at:point,target:target,number:1,clicks:1),
+              let scroll = CGEvent(scrollWheelEvent2Source:CGEventSource(stateID:.privateState),
+                  units:.pixel,wheelCount:1,wheel1:Int32(-amount*55),wheel2:0,wheel3:0) else { return nil }
+        event.type = .scrollWheel
+        // Preserve the AppKit address while copying the scroll-specific
+        // payload, including zeroes for the axes that are not requested.
+        for field: CGEventField in [.scrollWheelEventIsContinuous, .scrollWheelEventScrollPhase,
+                .scrollWheelEventMomentumPhase, .scrollWheelEventDeltaAxis1, .scrollWheelEventDeltaAxis2,
+                .scrollWheelEventDeltaAxis3, .scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2,
+                .scrollWheelEventPointDeltaAxis3] {
+            event.setIntegerValueField(field,value:scroll.getIntegerValueField(field))
+        }
+        for field: CGEventField in [.scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2,
+                                    .scrollWheelEventFixedPtDeltaAxis3] {
+            event.setDoubleValueField(field,value:scroll.getDoubleValueField(field))
+        }
+        setLocal(event,CGPoint(x:point.x-target.bounds.minX,y:point.y-target.bounds.minY))
+        guard event.location == point, let decoded = NSEvent(cgEvent:event),
+              decoded.type == .scrollWheel, decoded.windowNumber == Int(target.id) else { return nil }
+        return event
     }
 }
 
@@ -367,6 +446,23 @@ struct MacWindow: WindowSurface {
         guard kind(e) == .button, stillSelected() else{return false}
         return AXUIElementPerformAction(e,kAXPressAction as CFString) == .success
     }
+    // Some web controls advertise a button role but don't implement AXPress.
+    // Never issue a second click after success, a timeout or an unknown error.
+    static func mayUsePointer(after error:AXError) -> Bool {
+        error == .actionUnsupported || error == .notImplemented
+    }
+    func press(_ e:AXUIElement,at point:CGPoint)->Bool{
+        guard independent else { return press(e) }
+        guard kind(e) == .button, stillSelected(), let current = hit(point), same(current,e) else {
+            return reject("The control changed before the click. Try again.")
+        }
+        let status = AXUIElementPerformAction(e,kAXPressAction as CFString)
+        if status == .success { return true }
+        guard Self.mayUsePointer(after:status) else {
+            return reject("The app didn’t confirm the press. Check the window before trying again.")
+        }
+        return sendGesture(e,points:[point],clicks:1,button:true)
+    }
     func buttonOnly(_ p:CGPoint)->Bool{
         let point=CGPoint(x:bounds.minX+p.x*bounds.width,y:bounds.minY+p.y*bounds.height)
         guard let e=hit(point),[kAXButtonRole,kAXRadioButtonRole,kAXCheckBoxRole].contains(AX.role(e)) else{return false}
@@ -438,10 +534,9 @@ struct MacWindow: WindowSurface {
             guard let parent=AX.element(item,kAXParentAttribute) else{break}
             item=parent
         }
-        guard let ev=CGEvent(scrollWheelEvent2Source:CGEventSource(stateID:.privateState),
-            units:.pixel,wheelCount:1,wheel1:Int32(-amount*55),wheel2:0,wheel3:0) else{return false}
-        ev.location=point
-        bind(ev)
+        guard let ev=WindowPointer.wheel(at:point,target:target,amount:amount) else {
+            return reject("Twinpoint couldn’t address a scroll event to this Mac window.")
+        }
         if independent {
             guard let current=hit(point),same(e,current) else { return false }
         }
@@ -454,8 +549,10 @@ struct MacWindow: WindowSurface {
     // pointer gestures on a verified frontmost window may use process-
     // directed events. Keys and modifiers never use this path.
     private func canPost(at points: [CGPoint]) -> Bool {
-        guard CGPreflightPostEventAccess() else {
-            return reject("macOS blocked pointer events. Ask the host to check Twinpoint’s Accessibility permission.")
+        guard ControlPermission.pointerAllowed(trusted:AXIsProcessTrusted()) else {
+            return reject(independent
+                ? "Pointer access is unavailable. Ask the host to open Twinpoint → Check Host Permissions."
+                : "Ask the host to review Twinpoint in Privacy & Security → \(ControlPermission.pane).")
         }
         if let failure = selectionFailure() { return reject(failure.message) }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else {
@@ -473,14 +570,12 @@ struct MacWindow: WindowSurface {
         }
         return true
     }
-    private func bind(_ e:CGEvent){
-        e.flags=[]
-        e.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(target.id))
-        e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(target.id))
-    }
     func gesture(_ e:AXUIElement,points:[CGPoint],clicks:Int)->Bool{
+        sendGesture(e,points:points,clicks:clicks,button:false)
+    }
+    private func sendGesture(_ e:AXUIElement,points:[CGPoint],clicks:Int,button:Bool)->Bool{
         feedback.message = nil
-        guard kind(e) == .canvas, let first=points.first,let last=points.last, points.count<=42,
+        guard kind(e) == (button ? .button : .canvas), let first=points.first,let last=points.last, points.count<=42,
               let a=hit(first),same(e,a) else {
             return reject("The content changed or is protected. Try clicking again.")
         }
@@ -496,15 +591,11 @@ struct MacWindow: WindowSurface {
                 return reject("Keep the drag inside the same control in the shared window.")
             }
         }
-        let unavailable = "Twinpoint couldn’t create a pointer event on the host Mac."
-        guard let source=CGEventSource(stateID:.privateState) else { return reject(unavailable) }
+        let unavailable = "Twinpoint couldn’t address a pointer event to this Mac window."
         var events=[CGEvent]()
-        let number=Int64.random(in:1...32767)
-        func add(_ type:CGEventType,_ point:CGPoint)->Bool{
-            guard let event=CGEvent(mouseEventSource:source,mouseType:type,mouseCursorPosition:point,mouseButton:.left) else{return false}
-            bind(event)
-            event.setIntegerValueField(.mouseEventClickState,value:Int64(clicks))
-            event.setIntegerValueField(.mouseEventNumber,value:number)
+        let number=Int.random(in:1...32767)
+        func add(_ type:NSEvent.EventType,_ point:CGPoint)->Bool{
+            guard let event=WindowPointer.mouse(type,at:point,target:target,number:number,clicks:clicks) else{return false}
             events.append(event)
             return true
         }
@@ -512,7 +603,7 @@ struct MacWindow: WindowSurface {
         for q in points.dropFirst(){if !add(.leftMouseDragged,q){return reject(unavailable)}}
         guard add(.leftMouseUp,last) else {return reject(unavailable)}
         guard canPost(at:points) else{return false}
-        for event in events {event.postToPid(target.pid)}
+        for event in events { event.postToPid(target.pid) }
         return true
     }
 }

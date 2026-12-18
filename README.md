@@ -1,14 +1,14 @@
 # Twinpoint
 
-Share a few Mac windows with someone. Keep using the originals as usual. Each shared window opens as its own native window on the guest’s Mac, with a separate pointer for each person. Once connected, Twinpoint lives in the menu bar.
+Share a few Mac windows with someone. Keep using the originals as usual. Each shared window opens as its own native window on the guest’s Mac, with a separate pointer for each person. The session window stays open. Reopen it from the Dock, the pointer menu or **Window → Show Twinpoint** (⌘0).
 
-**[Download Twinpoint 0.4.1 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.1/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.1) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
+**[Download Twinpoint 0.4.2 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.2/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.2) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
 
 ![A single guest window with the host’s green pointer over the Window Lab sample](docs/native-window.png)
 
-**Upgrading from 0.4.0** — Install 0.4.1 on the host to get the click fixes. Quit the old copy when your session ends, open the new app and reconnect with a fresh invite. Update both Macs for the new setup and daily release checks.
+**Upgrading** — Install 0.4.2 on the host for window-specific clicks and scrolling. Quit the old copy between sessions, open the new one, verify access and send a fresh invite. Guests on earlier 0.4 builds can still join.
 
-**First launch** — Choose **Request** beside Accessibility if you plan to host interactive windows. For connections on the same network, request Local Network access. Guests and people trying the examples can skip Accessibility. Choose **Continue**. [Setup and update controls](docs/windows.md#first-run)
+**First launch** — For interactive hosting, request **Host control** and choose **Verify Access**. Twinpoint checks app control and pointer permission, then sends a test movement to its own panel. For connections on the same network, request Local Network access. Guests and people trying the examples can skip Accessibility. Choose **Continue**. [Setup and update controls](docs/windows.md#first-run)
 
 ## Try it on one Mac
 
@@ -38,6 +38,6 @@ Twinpoint checks GitHub for a newer stable Mac release once a day while running.
 
 ## Compatibility
 
-The app and Window Lab are universal binaries for **Apple silicon and Intel, macOS 15.2 or later**. This prototype is ad-hoc signed and lacks Apple notarization. macOS may block downloaded apps. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.1/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
+The app and Window Lab are universal binaries for **Apple silicon and Intel, macOS 15.2 or later**. This prototype is ad-hoc signed and lacks Apple notarization. macOS may block downloaded apps. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.2/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
 
 The [0.3 release](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0) remains available for the board, offline Linux desktop and Windows/Linux guests. Use matching versions on all computers. [0.3 guide](docs/guide.md) · [0.4 test coverage](docs/windows.md#verification)

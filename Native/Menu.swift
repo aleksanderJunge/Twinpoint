@@ -6,6 +6,8 @@ private final class Choice: NSObject {
 }
 
 extension NativeApp: NSMenuDelegate {
+    @objc private func reopenPanel(_ sender: NSMenuItem) { showPanel() }
+
     func installMenus() {
         let main = NSMenu()
         func submenu(_ title: String) -> NSMenu {
@@ -24,6 +26,8 @@ extension NativeApp: NSMenuDelegate {
             edit.addItem(withTitle:name,action:NSSelectorFromString(action),keyEquivalent:key)
         }
         let windows = submenu("Window")
+        windows.addItem(withTitle:"Show Twinpoint",action:#selector(reopenPanel(_:)),keyEquivalent:"0").target = self
+        windows.addItem(.separator())
         windows.addItem(withTitle:"Minimize",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
         windows.addItem(withTitle:"Zoom",action:#selector(NSWindow.performZoom(_:)),keyEquivalent:"")
         windows.addItem(withTitle:"Close",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
@@ -42,11 +46,15 @@ extension NativeApp: NSMenuDelegate {
     }
 
     func updateStatus() {
+        // Session membership and local window visibility live outside the
+        // SwiftUI model. Redraw the panel in place, even when it is closed.
+        objectWillChange.send()
         guard let button = statusItem?.button else { return }
-        let count = hub?.surfaces.count ?? windows?.windows.count ?? 0
+        let count = sharedCount
         let control = room?.members.keys.contains { hub?.controls($0) == true } ?? false
         let title = request != nil ? "Join request" :
-            control ? "Interaction enabled" : active ? "Connected" : "Twinpoint"
+            control ? "Interaction enabled" : guestCount > 0 || (room == nil && step == .connected) ? "Connected" :
+            room != nil ? "Hosting" : active ? "Connecting" : "Twinpoint"
         button.image = NSImage(systemSymbolName:request != nil ? "person.badge.plus" :
             control ? "cursorarrow.click.2" : "cursorarrow.rays",accessibilityDescription:"Twinpoint")
             ?? NSImage(systemSymbolName:"rectangle.on.rectangle",accessibilityDescription:"Twinpoint")
@@ -80,6 +88,11 @@ extension NativeApp: NSMenuDelegate {
             menu.addItem(.sectionHeader(title:text))
         }
 
+        // Reopen is independent of the session that was current when the
+        // menu opened, including when that session has just ended.
+        let show = menu.addItem(withTitle:"Show Twinpoint",action:#selector(reopenPanel(_:)),keyEquivalent:"")
+        show.target = self
+        show.image = NSImage(systemSymbolName:"macwindow",accessibilityDescription:nil)
         if !active {
             action("Permissions…","hand.raised") { $0.reviewPermissions() }
             action("Share Windows…","rectangle.on.rectangle") { $0.startPage(join:false) }
@@ -90,11 +103,12 @@ extension NativeApp: NSMenuDelegate {
             }
         } else {
             if let host = room, let hub {
+                action("Check Host Permissions…","hand.raised") { $0.showAccessCheck() }
                 if request != nil { action("Review Join Request…","person.badge.plus") { $0.showPanel() } }
                 if !demo && host.members.count < 6 && request == nil {
                     action("Invite Someone…","person.badge.plus") { $0.showInvite() }
                 }
-                if hub.surfaces.count < Surface.limit && sharing?.examples.isEmpty == true {
+                if canAddWindow {
                     action(hub.surfaces.isEmpty ? "Share Window…" : "Share Another Window…","plus.rectangle") { $0.choose() }
                 }
                 if demo && hub.surfaces.isEmpty { action("Open Examples","rectangle.on.rectangle") { $0.examples() } }
@@ -115,10 +129,21 @@ extension NativeApp: NSMenuDelegate {
                         if !demo { action("Remove from Session",at:sub) { $0.room?.remove(p.id) } }
                         if let state = hub.status(p.id) {
                             sub.addItem(.separator())
-                            let counts = "\(state.pointers) points · \(state.accepted) of \(state.actions) input events accepted"
+                            let counts = "\(state.pointers) points · \(state.accepted) of \(state.actions) events passed host checks"
                             sub.addItem(withTitle:counts,action:nil,keyEquivalent:"")
                             if let reason = state.lastRejection {
-                                sub.addItem(withTitle:"Last refusal · \(reason)",action:nil,keyEquivalent:"")
+                                sub.addItem(.sectionHeader(title:"Last refusal"))
+                                // Two or three short lines keep the submenu inside the screen.
+                                var line = ""
+                                for word in reason.split(separator:" ") {
+                                    if !line.isEmpty && line.count+word.count > 46 {
+                                        sub.addItem(withTitle:line,action:nil,keyEquivalent:"")
+                                        line = ""
+                                    }
+                                    if !line.isEmpty { line += " " }
+                                    line += word
+                                }
+                                if !line.isEmpty { sub.addItem(withTitle:line,action:nil,keyEquivalent:"") }
                             }
                         }
                     }
@@ -145,8 +170,6 @@ extension NativeApp: NSMenuDelegate {
                         owner.windows?.windows[id]?.present()
                     }
                 }
-            } else if room == nil || demo {
-                action(step == .connected ? "Session Details…" : "Show Connection…","person.2") { $0.showPanel() }
             }
             menu.addItem(.separator())
             action(room != nil ? "End Session" : "Leave Session","xmark.circle") { $0.end() }

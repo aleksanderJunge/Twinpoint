@@ -11,6 +11,7 @@ protocol WindowSurface {
     func same(_ a: Element, _ b: Element) -> Bool
     func kind(_ element: Element) -> WidgetKind
     func press(_ element: Element) -> Bool
+    func press(_ element: Element, at point: CGPoint) -> Bool
     func select(_ element: Element, from: CGPoint, to: CGPoint) -> Bool
     func edit(_ element: Element, input: WindowInput) -> Bool
     func adjust(_ element: Element, to point: CGPoint) -> Bool
@@ -21,6 +22,7 @@ protocol WindowSurface {
 
 extension WindowSurface {
     var gestureFailure: String? { nil }
+    func press(_ element: Element, at point: CGPoint) -> Bool { press(element) }
 }
 
 final class WindowInteraction<Surface: WindowSurface> {
@@ -67,9 +69,10 @@ final class WindowInteraction<Surface: WindowSurface> {
         case .down(let p):
             drag[id]=nil
             fields[id]=nil
-            guard let q=local(p), let element=surface.hit(q) else {return blocked}
+            guard let q=local(p) else {return blocked}
+            guard let element=surface.hit(q) else {return "The app didn’t expose a safe control at this point."}
             let kind=surface.kind(element)
-            guard kind != .unavailable else {return blocked}
+            guard kind != .unavailable else {return "This control is protected or doesn’t support interaction."}
             if drag.values.contains(where:{surface.same($0.element,element)}) {
                 return "Someone else is dragging this control."
             }
@@ -101,7 +104,9 @@ final class WindowInteraction<Surface: WindowSurface> {
                 if !end {return nil}
                 guard let hit=surface.hit(q),surface.same(d.element,hit),
                       surface.kind(hit) == .button else {return blocked}
-                if !surface.press(hit) {return unsupported}
+                if !surface.press(hit,at:q) {
+                    return surface.gestureFailure ?? "The app didn’t confirm the button press."
+                }
             case .canvas:
                 // Don't hold a synthetic mouse button while waiting on a
                 // network. Commit one bounded gesture on release, or discard

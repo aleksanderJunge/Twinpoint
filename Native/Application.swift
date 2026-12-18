@@ -39,7 +39,8 @@ enum NativeTicket {
     @Published var networks = [String]()
     @Published private(set) var updateVersion: String?
     let updates = UpdateChecker()
-    private static let reviewedKey = "permissions.reviewed"
+    @Published var checkingAccess = false
+    private static let reviewedKey = "permissions.reviewed.v2"
     private var addresses = [[String:String]]()
     private(set) var room: HostRoom?
     private(set) var guest: GuestRoom?
@@ -58,6 +59,13 @@ enum NativeTicket {
     var statusItem: NSStatusItem?
     var online: Bool { room?.online == true }
     var active: Bool { room != nil || guest != nil || internet.joining }
+    var guestCount: Int { max(0,(room?.members.count ?? 1) - 1) }
+    var sharedCount: Int { hub?.surfaces.count ?? windows?.windows.count ?? 0 }
+    var openCount: Int { windows?.windows.values.filter { !$0.hidden }.count ?? 0 }
+    var canAddWindow: Bool {
+        room?.running == true && sharing?.picking == false &&
+            sharing?.examples.isEmpty == true && sharedCount < Surface.limit
+    }
     private var displayName: String {
         let value = clean(name,limit:24)
         return value.isEmpty ? (joinMode ? "Guest" : "Host") : value
@@ -118,6 +126,13 @@ enum NativeTicket {
         showPanel()
     }
 
+    func showAccessCheck() {
+        if !active { reviewPermissions(); return }
+        guard room != nil, sharing?.picking != true else { return }
+        showPanel()
+        checkingAccess = true
+    }
+
     func finishPermissions() {
         guard step == .permissions else { return }
         #if !NATIVE_TEST
@@ -128,12 +143,12 @@ enum NativeTicket {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !active || request != nil { showPanel() }
-        else if let wins = windows, !wins.windows.isEmpty {
-            for win in wins.windows.values.sorted(by: { $0.info.id > $1.info.id }) { win.present() }
-        } else { showPanel() }
-        return true
+        // Handle the Dock click ourselves. A guest may have deliberately
+        // closed or minimized individual remote windows.
+        showPanel()
+        return false
     }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) { updates.stop(); end() }
     @objc private func privacyStop() { if active { end() } }
 
@@ -151,9 +166,11 @@ enum NativeTicket {
         if panel == nil {
             let view = NSHostingView(rootView:Setup(app:self))
             let frame = NSRect(origin:.zero,size:view.fittingSize)
-            let w = NSWindow(contentRect:frame, styleMask:[.titled,.closable],backing:.buffered,defer:false)
+            let w = NSWindow(contentRect:frame, styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
             w.isReleasedWhenClosed = false
             w.isRestorable = false
+            w.collectionBehavior = [.moveToActiveSpace,.participatesInCycle]
+            w.tabbingMode = .disallowed
             w.title = "Twinpoint"
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
@@ -164,11 +181,12 @@ enum NativeTicket {
             panel = w
         }
         #if !NATIVE_TEST
+        if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps:true)
         #endif
+        if panel?.isMiniaturized == true { panel?.deminiaturize(nil) }
         panel?.makeKeyAndOrderFront(nil)
     }
-    func hidePanel() { panel?.orderOut(nil) }
     func startPage(join: Bool) {
         guard !active else { return }
         refreshNetworks()
@@ -215,9 +233,7 @@ enum NativeTicket {
                 self.updateStatus()
                 if !ok && self.hub?.surfaces.isEmpty == true {
                     self.report("No window selected. Try again when you’re ready.",error:true)
-                    self.showPanel()
                 }
-                if self.request != nil { self.showPanel() }
             }
             sharing.notify = { [weak self] text in self?.showProblem(text) }
             host.onProblem = { [weak self] reason in self?.end(reason) }
@@ -251,12 +267,14 @@ enum NativeTicket {
             request = item
             report("")
             step = .approval
-            if sharing?.picking != true { showPanel() }
+            #if !NATIVE_TEST
+            if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+            #endif
         } else if request != nil {
             request = nil
-            step = .invite
-            if host.members.count > 1 { hidePanel() }
-            else if host.running { refreshInvite() }
+            step = guestCount > 0 ? .connected : .invite
+            report("")
+            if step == .invite && host.running { refreshInvite() }
         }
         updateStatus()
     }
@@ -273,15 +291,14 @@ enum NativeTicket {
     }
 
     private func ensurePermission() -> Bool {
+        guard !checkingAccess else { return false }
         let access = HostAccess.current()
-        guard access.accessibility else {
-            access.request()
-            report("Enable Twinpoint in System Settings → Privacy & Security → Accessibility, then choose Allow Interaction again. You can also start with View Only.",error:true)
-            showPanel()
-            return false
-        }
-        if !access.pointer { access.request() }
-        return true
+        if access.ready { return true }
+        // Never silently approve full interaction while the pointer gate
+        // is closed. Only the local user can ask macOS to grant access.
+        report("Verify host permissions, then choose Allow Interaction again. View Only still works.",error:true)
+        showAccessCheck()
+        return false
     }
 
     func confirmControl(_ id: Int) {
@@ -300,25 +317,21 @@ enum NativeTicket {
         guard accepted, self.room === host, host.members[id] != nil,
               (demo && sharing?.examples.isEmpty == false) || ensurePermission() else { return }
         hub?.setAccess(id,allowed:true)
-        hidePanel()
     }
 
     func choose() {
-        guard let sharing, room?.running == true, !sharing.picking else { return }
-        if !sharing.examples.isEmpty { return }
+        guard let sharing, canAddWindow else { return }
         report("")
-        hidePanel()
         sharing.choose()
+        updateStatus()
     }
     func examples() {
         guard demo, let sharing, let hub, hub.surfaces.isEmpty else { return }
         report("")
-        hidePanel()
         Task { @MainActor in await sharing.openExamples() }
     }
     func showProblem(_ text: String) {
         report(text,error:true)
-        showPanel()
     }
 
     func showInvite() {
@@ -345,7 +358,6 @@ enum NativeTicket {
         busyText = state == "gather" ? "Finding a direct connection…" : "Connecting to your guest…"
         let reason = event.str("reason")
         report(reason,error:!reason.isEmpty)
-        if state == "error" && request == nil { showPanel() }
         expiry?.invalidate()
         if canCopy {
             let seconds = max(0.1,Double(event.num("expires"))-Date().timeIntervalSince1970)
@@ -428,18 +440,13 @@ enum NativeTicket {
                 self.step = .connected
                 self.busy = false
                 self.report("")
-                self.guestPolicy()
-                if self.demo, AXIsProcessTrusted() { self.hub?.setAccess(event.num("id"),allowed:true) }
+                if self.demo, HostAccess.current().ready { self.hub?.setAccess(event.num("id"),allowed:true) }
             default: break
             }
             self.windows?.receive(event)
         }
         windows.onError = { [weak self] why in self?.end(why) }
-        windows.changed = { [weak self] in
-            guard let self else { return }
-            if self.step == .connected && self.windows?.windows.isEmpty == false && !self.problem { self.hidePanel() }
-            self.updateStatus()
-        }
+        windows.changed = { [weak self] in self?.updateStatus() }
         windows.position = { [weak self] remote in
             guard let self, self.demo, let samples = self.sharing?.examples,
                   samples[remote.info.id] != nil, let screen = NSScreen.main?.visibleFrame else { return }
@@ -456,16 +463,10 @@ enum NativeTicket {
         connection.start()
     }
 
-    private func guestPolicy() {
-        #if !NATIVE_TEST
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps:true)
-        #endif
-    }
-
     func end(_ reason: String = "") {
         guard !ending else { return }
         ending = true
+        checkingAccess = false
         session = UUID()
         expiry?.invalidate()
         sharing?.stopAll()
@@ -481,15 +482,11 @@ enum NativeTicket {
         busy = false; canCopy = false; inviteUsed = false; hasReply = false
         step = .start
         report(reason,error:!reason.isEmpty)
-        hidePanel()
-        #if !NATIVE_TEST
-        NSApp.setActivationPolicy(.accessory)
-        #endif
         ending = false
         updateStatus()
-        if !reason.isEmpty { showPanel() }
     }
     #if NATIVE_TEST
+    func hidePanel() { panel?.orderOut(nil) }
     var testInvite: String? { internet.invitation.map(NativeTicket.export) }
     var testReply: String? { internet.reply.map(NativeTicket.export) }
     #endif
@@ -501,7 +498,7 @@ enum Twinpoint {
     static func main() {
         let app = NSApplication.shared
         let owner = NativeApp()
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.regular)
         app.delegate = owner
         withExtendedLifetime(owner) { app.run() }
     }

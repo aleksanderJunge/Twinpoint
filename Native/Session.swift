@@ -147,13 +147,14 @@ struct GuestStatus {
         case focus = "Click in this window first"
         case copy = "No copyable selection"
         case invalid = "Unsupported input"
-        case declined = "App did not accept input"
+        case declined = "Host declined input"
     }
     fileprivate(set) var pointers = 0
     fileprivate(set) var actions = 0
     fileprivate(set) var accepted = 0
     fileprivate var rejection: Rejection?
-    var lastRejection: String? { rejection?.rawValue }
+    fileprivate var reason: String?
+    var lastRejection: String? { reason ?? rejection?.rawValue }
 }
 
 private final class Listener {
@@ -315,8 +316,11 @@ final class WindowHub {
         let op = m.str("op")
         let action = t == "action" && op != "reset"
         if action { peer.status.actions += 1 }
-        func reject(_ reason: GuestStatus.Rejection) {
-            if action { peer.status.rejection = reason }
+        func reject(_ reason: GuestStatus.Rejection, explanation: String? = nil) {
+            if action {
+                peer.status.rejection = reason
+                peer.status.reason = explanation
+            }
         }
         guard let surface = surfaces[id], m.num("v") == surface.version else { reject(.changed); return }
         if t == "seen" {
@@ -406,7 +410,9 @@ final class WindowHub {
         if op == "paste" { input = PlainText.valid(m.str("text")).map { .text($0) } }
         else { input = WindowInput.parse(m) }
         guard let input else { reject(.invalid); onReset(id,who); return }
-        if let message = onInput(id,who,input) { reject(.declined); feedback(message) }
+        // onInput returns only Twinpoint-authored feedback. Keep the most
+        // recent reason in memory so both sides can see what was blocked.
+        if let message = onInput(id,who,input) { reject(.declined,explanation:message); feedback(message) }
         else { peer.status.accepted += 1 }
     }
 }

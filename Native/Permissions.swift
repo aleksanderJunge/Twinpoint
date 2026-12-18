@@ -5,29 +5,6 @@ import Darwin
 
 // The per-window system picker is itself the capture permission. Never
 // request full display capture, microphone or a global keyboard monitor.
-struct HostAccess: Equatable {
-    let accessibility: Bool
-    let pointer: Bool
-    var ready: Bool { accessibility && pointer }
-    var title: String {
-        if !accessibility { return "Accessibility" }
-        return pointer ? "Interaction ready" : "Pointer access"
-    }
-
-    static func current() -> HostAccess {
-        HostAccess(accessibility:AXIsProcessTrusted(),pointer:CGPreflightPostEventAccess())
-    }
-
-    func request() {
-        if !accessibility {
-            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            _ = AXIsProcessTrustedWithOptions([key:true] as CFDictionary)
-        } else if !pointer {
-            _ = CGRequestPostEventAccess()
-        }
-    }
-}
-
 enum LocalAccess {
     // Apple TN3179. Use the system's local routing check on a datagram
     // socket. There is no send, broadcast, discovery service or listener.
@@ -71,10 +48,20 @@ enum LocalAccess {
 
 struct PermissionSetup: View {
     @ObservedObject var app: NativeApp
-    @State private var access: HostAccess?
-    @State private var lastRequest: HostAccess?
+    var inSession = false
+    @StateObject private var check = HostVerification()
     @State private var local: Bool?
-    private var current: HostAccess { access ?? HostAccess(accessibility:false,pointer:false) }
+    @State private var waitingForSettings = false
+
+    private var localConfirmed: Bool {
+        app.room != nil && !app.online && !app.demo && app.guestCount > 0
+    }
+    private var localMessage: String {
+        if localConfirmed { return "Verified by the current local connection." }
+        guard let local else { return "For two Macs on the same Wi-Fi or Ethernet." }
+        return local ? "Request sent. A local connection confirms access. You can also check Privacy & Security → Local Network."
+            : "No suitable network found. Connect to Wi-Fi or Ethernet and retry."
+    }
 
     private func row(_ icon:String, _ title:String, _ description:String,
                      @ViewBuilder action:() -> some View) -> some View {
@@ -89,45 +76,107 @@ struct PermissionSetup: View {
             action().controlSize(.regular)
         }
     }
-    private var guidance: String {
-        if current.ready { return "You still choose who can interact in each session." }
-        if lastRequest == current { return "Enable Twinpoint in Privacy & Security → Accessibility, then return here." }
-        if current.accessibility { return "Allow clicks and scrolling in supported host windows." }
-        return "Only hosts need this to let a guest control other apps. You can join without it."
+
+    private var hostTitle: String {
+        guard let access = check.access else { return "Host control" }
+        if !access.accessibility { return "Host control" }
+        return access.pointer ? "Host permissions granted" : "Pointer access needed"
     }
+
+    private var hostMessage: String {
+        guard let access = check.access else { return "Checking macOS permissions…" }
+        if access.ready { return "App control and pointer events are allowed. Only guests you approve can interact." }
+        if check.requested == access {
+            return "Review Twinpoint in Privacy & Security → \(ControlPermission.pane)."
+        }
+        if access.accessibility { return "App control is allowed. Clicks and scrolling still need permission." }
+        return "Hosts need \(ControlPermission.pane) to let guests interact with other apps. Guests can skip this."
+    }
+
+    private func verify() {
+        waitingForSettings = false
+        check.verify(in:app.panel)
+    }
+
+    @ViewBuilder private var feedback: some View {
+        let passed = check.result == .passed
+        let message: String = {
+            switch check.result {
+            case .idle: return ""
+            case .checking: return "Testing pointer delivery inside Twinpoint…"
+            case .passed: return "Permissions verified. Twinpoint received the test pointer movement."
+            case .needsControl: return "App control is missing. Request access, then verify again."
+            case .needsPointer:
+                return "macOS hasn’t enabled pointer events for this copy. If the switch is already on, quit Twinpoint with ⌘Q and reopen the same copy. Reconnect with a new invite."
+            case .noReceipt: return "macOS reports both permissions granted, but the pointer test didn’t complete. Bring Twinpoint forward and retry."
+            case .unsupported: return "Permissions are granted. This Mac doesn’t support Twinpoint’s window-specific pointer events."
+            }
+        }()
+        if !message.isEmpty {
+            HStack(alignment:.top,spacing:9) {
+                if check.result == .checking { ProgressView().controlSize(.small) }
+                else {
+                    Image(systemName:passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(passed ? Color.green : Color.orange)
+                }
+                Text(message).font(.callout).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:0)
+            }.padding(10).background(.quaternary,in:RoundedRectangle(cornerRadius:10))
+                .accessibilityElement(children:.combine)
+        }
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
-            row("cursorarrow.click",current.title,guidance) {
-                if current.ready {
-                    Image(systemName:"checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Granted")
-                } else if lastRequest == current {
-                    Button("Settings…") {
-                        if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                            NSWorkspace.shared.open(url)
+            row("cursorarrow.click",hostTitle,hostMessage) {
+                if let access = check.access {
+                    if access.ready {
+                        Image(systemName:"checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Granted")
+                    } else if check.requested == access {
+                        Button("Settings…") {
+                            waitingForSettings = true
+                            if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    } else {
+                        Button("Request…") {
+                            waitingForSettings = true
+                            check.request()
+                            if check.access?.ready == true { verify() }
                         }
                     }
-                } else {
-                    Button("Request…") { lastRequest = current; current.request() }
-                        .disabled(access == nil)
                 }
             }
+            feedback
             Divider()
-            row("wifi","Local Network",local == nil ? "For direct connections on the same Wi-Fi or Ethernet." :
-                local == true ? "Allow access if prompted. If needed, review Local Network in Privacy & Security." :
-                    "Connect to Wi-Fi or Ethernet and try again. macOS can also ask when you connect.") {
-                Button(local == nil ? "Request…" : "Retry") { local = LocalAccess.ask() }
+            row("wifi","Local Network",localMessage) {
+                if localConfirmed {
+                    Image(systemName:"checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Connected")
+                } else {
+                    Button(local == nil ? "Request…" : "Retry") { local = LocalAccess.ask() }
+                }
             }
-            Divider()
-            row("macwindow.on.rectangle","Window sharing","When you share, macOS asks you to choose each window. Guests can see only the windows you choose.") { EmptyView() }
+            if !inSession {
+                Divider()
+                row("macwindow.on.rectangle","Window sharing","macOS asks you to choose each window when you share it.") { EmptyView() }
+            }
         }
         HStack {
-            Button("Check Again") { access = HostAccess.current() }.buttonStyle(.link).controlSize(.regular)
+            Button("Verify Access") { verify() }.controlSize(.regular).disabled(check.result == .checking)
+                .help("Check host permissions and send a test movement to Twinpoint only.")
             Spacer()
-            Button("Continue") { app.finishPermissions() }.keyboardShortcut(.defaultAction)
+            Button(inSession ? "Done" : "Continue") {
+                check.stop()
+                if inSession { app.checkingAccess = false }
+                else { app.finishPermissions() }
+            }.keyboardShortcut(.defaultAction)
         }
-        .onAppear { access = HostAccess.current() }
+        .onAppear { check.refresh() }
+        .onDisappear { check.stop() }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
-            access = HostAccess.current()
+            check.refresh()
+            if waitingForSettings { verify() }
         }
     }
 }

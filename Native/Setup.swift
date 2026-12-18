@@ -9,7 +9,7 @@ struct Request {
     let code: String
 }
 
-// This is the entire setup UI. After pairing, the menu bar owns the session.
+// Session controls stay in this panel. Each shared document has its own window.
 struct Setup: View {
     @ObservedObject var app: NativeApp
     @FocusState private var focus: Field?
@@ -22,7 +22,10 @@ struct Setup: View {
         case .invite: return "Invite someone"
         case .joining: return app.code.isEmpty ? "Connecting" : "Check the code"
         case .approval: return "\(app.request?.name ?? "Someone") wants to join"
-        case .connected: return "Connected"
+        case .connected:
+            if app.demo { return "Try on this Mac" }
+            if app.room != nil && app.guestCount == 0 { return "Session open" }
+            return "Connected"
         }
     }
 
@@ -54,6 +57,13 @@ struct Setup: View {
         .padding(.horizontal,24).padding(.top,12).padding(.bottom,22)
         .frame(width:412).fixedSize(horizontal:true,vertical:true)
         .controlSize(.large)
+        .sheet(isPresented:$app.checkingAccess) {
+            VStack(alignment:.leading,spacing:16) {
+                Text("Check host permissions").font(.title2.bold())
+                PermissionSetup(app:app, inSession:true)
+            }
+            .padding(24).frame(width:424).fixedSize(horizontal:true,vertical:true)
+        }
         .onChange(of:app.joinMode) { _,joining in
             if app.step == .start { app.report("") }
             if joining { focus = .invite }
@@ -69,7 +79,13 @@ struct Setup: View {
             if !app.code.isEmpty { return "Compare these digits with your host before they admit you." }
             return app.hasReply ? "Send the reply to the host. Keep Twinpoint open." : "Waiting for a direct connection…"
         case .approval: return "Compare these digits with the person you invited."
-        case .connected: return app.demo ? "Try both sides on this Mac." : "Each shared window opens on your desktop."
+        case .connected:
+            if app.demo { return "Use the originals and their live copies side by side." }
+            if app.room != nil {
+                let guests = app.guestCount == 1 ? "1 guest" : "\(app.guestCount) guests"
+                return app.guestCount == 0 ? "No guests connected." : "\(guests) connected."
+            }
+            return "Each shared window opens on your desktop."
         }
     }
 
@@ -108,6 +124,7 @@ struct Setup: View {
         HStack {
             if !app.joinMode {
                 Button("Try on this Mac") { app.beginDemo() }.buttonStyle(.link).controlSize(.regular)
+                Button("Permissions…") { app.reviewPermissions() }.buttonStyle(.link).controlSize(.regular)
             }
             Spacer()
             Button(app.joinMode ? "Join" : "Create Invite") {
@@ -143,11 +160,11 @@ struct Setup: View {
             }
         }
         Divider()
-        HStack {
-            Button("End Session") { app.end() }.controlSize(.regular)
-            Spacer()
-            Button("Share Window…") { app.choose() }.disabled(app.room?.running != true)
+        if app.guestCount > 0 {
+            Button("Back to Session") { app.step = .connected; app.report("") }
+                .buttonStyle(.link).controlSize(.regular)
         }
+        hostControls
     }
 
     private func digits(_ text: String) -> some View {
@@ -173,6 +190,7 @@ struct Setup: View {
             digits(request.code)
             Text("Interaction lets this person edit and copy text or activate controls in any window you share during this session. They could send information or make purchases. Only allow someone you trust.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Button("Check Host Permissions…") { app.showAccessCheck() }.buttonStyle(.link).controlSize(.regular)
             HStack {
                 Button("Decline") { app.decide(request.id,allow:nil) }.keyboardShortcut(.cancelAction)
                 Spacer()
@@ -182,19 +200,50 @@ struct Setup: View {
         }
     }
 
-    @ViewBuilder private var connected: some View {
-        Text(app.demo ? "Open two example windows and their live copies, or choose a window from another app. Only other apps require Accessibility for interaction." :
-             "Waiting for the host to share a window. You can close this panel and use the Twinpoint menu to leave.")
-            .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
+    private var windowStatus: String {
+        if app.room != nil {
+            if app.sharedCount == 0 {
+                return app.demo ? "Open the examples or choose a window from another app. Only other apps require Accessibility for interaction." : "No windows shared yet."
+            }
+            let count = app.sharedCount == 1 ? "1 window shared." : "\(app.sharedCount) windows shared."
+            return count + " Use the Twinpoint menu to stop sharing or change access."
+        }
+        if app.sharedCount == 0 { return "Waiting for the host to share a window." }
+        if app.openCount < app.sharedCount {
+            return "\(app.openCount) of \(app.sharedCount) windows open. Reopen individual windows from the Twinpoint menu."
+        }
+        return app.openCount == 1 ? "1 shared window open." : "\(app.openCount) shared windows open."
+    }
+
+    @ViewBuilder private var hostControls: some View {
+        if app.step == .connected || app.sharedCount > 0 {
+            Text(windowStatus).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
+        }
         HStack {
-            Button("Leave") { app.end() }
+            Button("Check Host Permissions…") { app.showAccessCheck() }
             Spacer()
-            if app.demo {
-                Button("Share Window…") { app.choose() }
-                Button("Open Examples") { app.examples() }.keyboardShortcut(.defaultAction)
-            } else {
-                Button("Done") { app.hidePanel() }.keyboardShortcut(.defaultAction)
+            if !app.demo && app.step == .connected && app.guestCount < 5 {
+                Button("Invite Someone…") { app.showInvite() }
+            }
+        }.buttonStyle(.link).controlSize(.regular)
+        HStack {
+            Button("End Session") { app.end() }
+            Spacer()
+            if app.demo && app.sharedCount == 0 {
+                Button("Open Examples") { app.examples() }.disabled(!app.canAddWindow)
+            }
+            if app.sharing?.examples.isEmpty == true && app.sharedCount < Surface.limit {
+                Button(app.sharedCount == 0 ? "Share Window…" : "Share Another Window…") { app.choose() }
+                    .disabled(!app.canAddWindow)
             }
         }.controlSize(.regular)
+    }
+
+    @ViewBuilder private var connected: some View {
+        if app.room != nil { hostControls }
+        else {
+            Text(windowStatus).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
+            Button("Leave Session") { app.end() }.controlSize(.regular)
+        }
     }
 }
