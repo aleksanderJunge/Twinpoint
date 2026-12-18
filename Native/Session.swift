@@ -150,7 +150,7 @@ struct GuestStatus {
         case focus = "Click in this window first"
         case copy = "No copyable selection"
         case invalid = "Unsupported input"
-        case declined = "Host declined input"
+        case declined = "Window owner declined input"
     }
     fileprivate(set) var pointers = 0
     fileprivate(set) var actions = 0
@@ -158,6 +158,15 @@ struct GuestStatus {
     fileprivate var rejection: Rejection?
     fileprivate var reason: String?
     var lastRejection: String? { reason ?? rejection?.rawValue }
+}
+
+struct InputResult {
+    let problem:String?
+    let receipt:EditReceipt?
+    init(_ problem:String? = nil, receipt:EditReceipt? = nil) {
+        self.problem = problem
+        self.receipt = problem == nil ? receipt : nil
+    }
 }
 
 private final class Listener {
@@ -171,11 +180,78 @@ private final class Listener {
     var lastWarning = -100.0
     var pointer: Int?
     var focus: Int?
+    var waiting:EditReceipt?
+    var buffered = [(input:WindowInput,time:TimeInterval)]()
+    func cancelInput() {
+        waiting = nil
+        buffered.removeAll()
+        focus = nil
+    }
     init(_ feed: WindowFeed) { self.feed = feed }
 }
 
+// A publisher owns one independent set of grants, frame IDs and surfaces.
+// The room initiator shares to admitted members. A guest can share back to
+// the initiator alone over their existing authenticated connection.
+protocol WindowRoom: AnyObject {
+    var nativeWindows:Bool { get }
+    var running:Bool { get }
+    var demo:Bool { get }
+    var members:[Int:Member] { get }
+    var onAdmit:(Member)->Void { get set }
+    var onRemove:(Int)->Void { get set }
+    var onWindowPacket:(Int,Message)->Void { get set }
+    func sendWindowData(_ data:Data,to id:Int)
+    #if NATIVE_TEST
+    var ip: String { get }
+    #endif
+}
+extension HostRoom: WindowRoom {}
+
+final class ReturnRoom: WindowRoom {
+    static let viewerID = 1
+    let nativeWindows = true, demo = false
+    #if NATIVE_TEST
+    let ip = "127.0.0.1"
+    #endif
+    let members:[Int:Member]
+    private weak var guest:GuestRoom?
+    var running:Bool { guest?.shareBack == true }
+    var onAdmit:(Member)->Void = { _ in }
+    var onRemove:(Int)->Void = { _ in }
+    var onWindowPacket:(Int,Message)->Void = { _,_ in }
+
+    // Both ends derive the pair from the authenticated roster. The window
+    // owner is always 0 and the only viewer is always 1 in this direction.
+    static func pair(owner:Member,viewer:Member) -> [Int:Member] {
+        [0:Member(id:0,name:owner.name,color:owner.color),
+         viewerID:Member(id:viewerID,name:viewer.name,color:viewer.color)]
+    }
+    init(guest:GuestRoom,owner:Member,viewer:Member) {
+        self.guest = guest
+        members = Self.pair(owner:owner,viewer:viewer)
+    }
+    func start() {
+        guard running, let viewer=members[Self.viewerID] else { return }
+        guest?.onViewerPacket = { [weak self] packet in
+            guard let self,self.running else { return }
+            self.onWindowPacket(Self.viewerID,packet)
+        }
+        onAdmit(viewer)
+    }
+    func sendWindowData(_ data:Data,to id:Int) {
+        guard id == Self.viewerID, running else { return }
+        guest?.sendSharedWindow(data)
+    }
+    func stop() {
+        guest?.onViewerPacket = { _ in }
+        guest = nil
+        onRemove(Self.viewerID)
+    }
+}
+
 final class WindowHub {
-    private weak var room: HostRoom?
+    private weak var room: WindowRoom?
     private var peers = [Int:Listener]()
     private var latest = [Int:ImagePacket]()
     private var nextID = 0
@@ -185,11 +261,11 @@ final class WindowHub {
     var onPoint: (Int, Member, CGPoint?) -> Void = { _,_,_ in }
     var onClearPointer: (Int, Int) -> Void = { _,_ in }
     var onReset: (Int, Int) -> Void = { _,_ in }
-    var onInput: (Int, Int, WindowInput) -> String? = { _,_,_ in "Input is unavailable." }
+    var onInput: (Int, Int, WindowInput) -> InputResult = { _,_,_ in InputResult("Input is unavailable.") }
     var onCopy: (Int, Int) -> String? = { _,_ in nil }
     var onChange: () -> Void = {}
 
-    init(_ room: HostRoom) {
+    init(_ room: WindowRoom) {
         precondition(room.nativeWindows)
         self.room = room
         room.onAdmit = { [weak self] member in self?.add(member) }
@@ -225,6 +301,7 @@ final class WindowHub {
 
     private func remove(_ id: Int) {
         guard let listener = peers.removeValue(forKey:id) else { return }
+        listener.cancelInput()
         if let s = listener.pointer { clearPointer(s, who:id) }
         for s in surfaces.keys { onReset(s,id) }
         onChange()
@@ -234,7 +311,7 @@ final class WindowHub {
         guard let listener = peers[id] else { return }
         listener.allowed = allowed
         listener.grant += 1
-        listener.focus = nil
+        listener.cancelInput()
         for s in surfaces.keys { onReset(s,id) }
         send(["t":"access", "active":allowed, "grant":listener.grant], to:id)
         onChange()
@@ -242,6 +319,13 @@ final class WindowHub {
 
     func revokeAll() {
         for (id, p) in peers where p.allowed { setAccess(id, allowed:false) }
+    }
+
+    func cancelInputs() {
+        for (who, peer) in peers {
+            peer.cancelInput()
+            for id in surfaces.keys { onReset(id,who) }
+        }
     }
 
     func register(title: String, size: CGSize, interactive: Bool, icon:String? = nil) -> Int? {
@@ -283,7 +367,7 @@ final class WindowHub {
                 onClearPointer(id,who)
                 peer.pointer = nil
             }
-            if peer.focus == id { peer.focus = nil }
+            if peer.focus == id { peer.cancelInput() }
             onReset(id,who)
             peer.feed.forget(id, pause:!closing && peer.feed.paused.contains(id))
         }
@@ -333,7 +417,7 @@ final class WindowHub {
         if t == "hidden" || t == "gone" {
             if peer.pointer == id { clearPointer(id,who:who); peer.pointer = nil }
             if t == "hidden" {
-                if peer.focus == id { peer.focus = nil }
+                if peer.focus == id { peer.cancelInput() }
                 onReset(id,who)
                 peer.feed.forget(id,pause:true)
             }
@@ -373,7 +457,7 @@ final class WindowHub {
         }
         if op == "reset" {
             onReset(id,who)
-            if peer.focus == id { peer.focus = nil }
+            if peer.focus == id { peer.cancelInput() }
             return
         }
         peer.actions += 1
@@ -385,12 +469,16 @@ final class WindowHub {
         guard let picture = latest[id], picture.version == surface.version,
               peer.feed.accepts(id,frame:m.num("n"),latest:picture.number,now:now) else {
             reject(.stale)
+            if peer.focus == id { peer.cancelInput() }
             onReset(id,who)
             feedback("The window changed. Try again when the picture updates.")
             return
         }
         if op == "down" {
-            if let old = peer.focus, old != id { onReset(old,who) }
+            if let old = peer.focus, old != id || peer.waiting != nil {
+                peer.cancelInput()
+                onReset(old,who)
+            }
             peer.focus = id
         } else if op != "wheel" && peer.focus != id {
             reject(.focus)
@@ -399,7 +487,7 @@ final class WindowHub {
         }
         if op == "copy" {
             let nonce = m.str("nonce")
-            guard nonce.utf8.count == 24, let value = onCopy(id,who),
+            guard peer.waiting == nil, nonce.utf8.count == 24, let value = onCopy(id,who),
                   let text = PlainText.valid(value) else {
                 reject(.copy)
                 feedback("Select text in an editable field first.")
@@ -412,11 +500,73 @@ final class WindowHub {
         let input: WindowInput?
         if op == "paste" { input = PlainText.valid(m.str("text")).map { .text($0) } }
         else { input = WindowInput.parse(m) }
-        guard let input else { reject(.invalid); onReset(id,who); return }
-        // onInput returns only Twinpoint-authored feedback. Keep the most
-        // recent reason in memory so both sides can see what was blocked.
-        if let message = onInput(id,who,input) { reject(.declined,explanation:message); feedback(message) }
-        else { peer.status.accepted += 1 }
+        guard let input else {
+            if peer.focus == id { peer.cancelInput() }
+            reject(.invalid); onReset(id,who); return
+        }
+        if peer.waiting != nil && peer.focus == id {
+            guard peer.buffered.count < 32 else {
+                reject(.rate)
+                peer.cancelInput()
+                onReset(id,who)
+                feedback("The app is slow to accept input. Click the field again.")
+                return
+            }
+            peer.buffered.append((input,now))
+            return
+        }
+        apply(input,to:surface,from:who,peer:peer)
+    }
+
+    private func reportFailure(_ message:String, _ surface:Surface, _ who:Int, _ peer:Listener) {
+        peer.status.rejection = .declined
+        peer.status.reason = message
+        let now = ProcessInfo.processInfo.systemUptime
+        if now-peer.lastWarning > 1.1 {
+            peer.lastWarning = now
+            send(["t":"feedback","s":surface.id,"v":surface.version,"message":message],to:who)
+        }
+    }
+
+    private func apply(_ input:WindowInput,to surface:Surface,from who:Int,peer:Listener) {
+        let outcome = onInput(surface.id,who,input)
+        if let message=outcome.problem {
+            reportFailure(message,surface,who,peer)
+            peer.buffered.removeAll()
+        } else if let receipt=outcome.receipt {
+            peer.waiting=receipt
+            check(receipt,for:surface,from:who,peer:peer,deadline:ProcessInfo.processInfo.systemUptime+0.5)
+        } else {
+            peer.status.accepted += 1
+        }
+    }
+
+    // Incoming frames, pointer updates and other people keep flowing while
+    // this guest waits for the app to acknowledge focus or a text mutation.
+    // All buffered actions already passed the grant, frame and input gates.
+    private func check(_ receipt:EditReceipt, for surface:Surface, from who:Int, peer:Listener, deadline:TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.012) { [weak self,weak peer,weak receipt] in
+            guard let self,let peer,let receipt,peer.waiting === receipt,
+                  peer.allowed,peer.focus == surface.id,self.peers[who] === peer,
+                  self.room?.running == true,self.surfaces[surface.id]?.version == surface.version else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now > deadline || peer.buffered.first.map({ now-$0.time > 0.8 }) == true {
+                peer.cancelInput()
+                self.onReset(surface.id,who)
+                self.reportFailure(receipt.message,surface,who,peer)
+                return
+            }
+            guard receipt.confirmed() else {
+                self.check(receipt,for:surface,from:who,peer:peer,deadline:deadline)
+                return
+            }
+            peer.status.accepted += 1
+            peer.waiting = nil
+            while peer.waiting == nil && !peer.buffered.isEmpty {
+                let next=peer.buffered.removeFirst()
+                self.apply(next.input,to:surface,from:who,peer:peer)
+            }
+        }
     }
 }
 

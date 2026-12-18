@@ -51,16 +51,15 @@ struct PermissionSetup: View {
     var inSession = false
     @StateObject private var check = HostVerification()
     @State private var local: Bool?
-    @State private var waitingForSettings = false
 
     private var localConfirmed: Bool {
-        app.room != nil && !app.online && !app.demo && app.guestCount > 0
+        app.hasLocalConnection
     }
     private var localMessage: String {
         if localConfirmed { return "Verified by the current local connection." }
-        guard let local else { return "For two Macs on the same Wi-Fi or Ethernet." }
-        return local ? "Request sent. A local connection confirms access. You can also check Privacy & Security → Local Network."
-            : "No suitable network found. Connect to Wi-Fi or Ethernet and retry."
+        guard let local else { return "For sharing over the same Wi-Fi or Ethernet. Skip this for Internet sessions." }
+        return local ? "Choose Allow if asked. You can check the switch in Settings. A local session confirms access."
+            : "No local network found. Connect to Wi-Fi or Ethernet, then request access."
     }
 
     private func row(_ icon:String, _ title:String, _ description:String,
@@ -78,24 +77,19 @@ struct PermissionSetup: View {
     }
 
     private var hostTitle: String {
-        guard let access = check.access else { return "Host control" }
-        if !access.accessibility { return "Host control" }
-        return access.pointer ? "Host permissions granted" : "Pointer access needed"
+        guard let access = check.access else { return "Window control" }
+        if !access.accessibility { return "Window control" }
+        return access.pointer ? "Window control allowed" : "Pointer access needed"
     }
 
     private var hostMessage: String {
         guard let access = check.access else { return "Checking macOS permissions…" }
-        if access.ready { return "App control and pointer events are allowed. Only guests you approve can interact." }
+        if access.ready { return "Only people you approve can control your shared windows." }
         if check.requested == access {
-            return "Review Twinpoint in Privacy & Security → \(ControlPermission.pane)."
+            return "Review Twinpoint in Privacy & Security → \(ControlPermission.pane). If it’s already on, remove the old entry with − and add this copy."
         }
         if access.accessibility { return "App control is allowed. Clicks and scrolling still need permission." }
-        return "Hosts need \(ControlPermission.pane) to let guests interact with other apps. Guests can skip this."
-    }
-
-    private func verify() {
-        waitingForSettings = false
-        check.verify(in:app.panel)
+        return "Allow \(ControlPermission.pane) so others can interact with your windows. Twinpoint checks automatically when you return."
     }
 
     @ViewBuilder private var feedback: some View {
@@ -105,10 +99,10 @@ struct PermissionSetup: View {
             case .idle: return ""
             case .checking: return "Testing pointer delivery inside Twinpoint…"
             case .passed: return "Permissions verified. Twinpoint received the test pointer movement."
-            case .needsControl: return "App control is missing. Request access, then verify again."
+            case .needsControl: return "Allow window control in Settings. Twinpoint checks again when you return."
             case .needsPointer:
                 return "macOS hasn’t enabled pointer events for this copy. If the switch is already on, quit Twinpoint with ⌘Q and reopen the same copy. Reconnect with a new invite."
-            case .noReceipt: return "macOS reports both permissions granted, but the pointer test didn’t complete. Bring Twinpoint forward and retry."
+            case .noReceipt: return "macOS granted access, but the pointer test didn’t finish. Keep Twinpoint in front for the test."
             case .unsupported: return "Permissions are granted. This Mac doesn’t support Twinpoint’s window-specific pointer events."
             }
         }()
@@ -131,20 +125,21 @@ struct PermissionSetup: View {
             row("cursorarrow.click",hostTitle,hostMessage) {
                 if let access = check.access {
                     if access.ready {
-                        Image(systemName:"checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Granted")
+                        if check.result != .passed { Text("Allowed").foregroundStyle(.secondary) }
                     } else if check.requested == access {
-                        Button("Settings…") {
-                            waitingForSettings = true
-                            if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                                NSWorkspace.shared.open(url)
+                        VStack(alignment:.trailing,spacing:8) {
+                            Button("Open Settings…") {
+                                check.returnedFromSettings()
+                                if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                    NSWorkspace.shared.open(url)
+                                }
                             }
+                            Button("Show This Copy") {
+                                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                            }.buttonStyle(.link).help("Select this exact Twinpoint app in Finder.")
                         }
                     } else {
-                        Button("Request…") {
-                            waitingForSettings = true
-                            check.request()
-                            if check.access?.ready == true { verify() }
-                        }
+                        Button("Request Access…") { check.request() }
                     }
                 }
             }
@@ -153,8 +148,15 @@ struct PermissionSetup: View {
             row("wifi","Local Network",localMessage) {
                 if localConfirmed {
                     Image(systemName:"checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Connected")
+                } else if local == true {
+                    Button("Open Settings…") {
+                        if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }.help("Review Twinpoint under Privacy & Security → Local Network.")
                 } else {
-                    Button(local == nil ? "Request…" : "Retry") { local = LocalAccess.ask() }
+                    Button("Request Access…") { local = LocalAccess.ask() }
+                        .help("Ask macOS to let Twinpoint connect on this Wi-Fi or Ethernet network.")
                 }
             }
             if !inSession {
@@ -163,8 +165,11 @@ struct PermissionSetup: View {
             }
         }
         HStack {
-            Button("Verify Access") { verify() }.controlSize(.regular).disabled(check.result == .checking)
-                .help("Check host permissions and send a test movement to Twinpoint only.")
+            if check.result == .noReceipt {
+                Button("Run Pointer Test") { check.verify(in:app.panel) }.controlSize(.regular)
+            } else if check.access?.accessibility == true && check.access?.pointer == false {
+                Button("Check Pointer Access") { check.verify(in:app.panel) }.controlSize(.regular)
+            }
             Spacer()
             Button(inSession ? "Done" : "Continue") {
                 check.stop()
@@ -172,11 +177,12 @@ struct PermissionSetup: View {
                 else { app.finishPermissions() }
             }.keyboardShortcut(.defaultAction)
         }
-        .onAppear { check.refresh() }
-        .onDisappear { check.stop() }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
-            check.refresh()
-            if waitingForSettings { verify() }
+        .task {
+            while !Task.isCancelled {
+                check.verifyWhenReady(in:app.panel)
+                try? await Task.sleep(for:.milliseconds(450))
+            }
         }
+        .onDisappear { check.stop() }
     }
 }

@@ -244,7 +244,7 @@ final class RemoteView: NSView, NSTextInputClient {
     @objc func toggleHeader(_ sender: Any?) { remote?.toggleHeader() }
     @objc func copy(_ sender: Any?) { remote?.requestCopy() }
     @objc func paste(_ sender: Any?) {
-        guard remote?.interactive == true, window?.isKeyWindow == true else { return }
+        guard canType else { return }
         guard let raw = NSPasteboard.general.string(forType:.string), let text = PlainText.valid(raw) else {
             notice("Paste plain text up to 4 KB."); return
         }
@@ -252,7 +252,14 @@ final class RemoteView: NSView, NSTextInputClient {
     }
     override func selectAll(_ sender: Any?) { key(.all) }
 
+    private var canType:Bool {
+        guard let window, let remote else { return false }
+        return window.isKeyWindow && window.firstResponder === self && window.isVisible &&
+            !window.isMiniaturized && remote.interactive && !remote.hidden
+    }
+
     private func key(_ edit: WindowEdit, shift: Bool = false) {
+        guard canType else { return }
         remote?.action("key",["k":edit.rawValue,"shift":shift])
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -269,6 +276,7 @@ final class RemoteView: NSView, NSTextInputClient {
 
     override func keyDown(with event: NSEvent) {
         guard remote?.interactive == true else { notice("This window is view only."); return }
+        guard canType, event.window === window else { return }
         let shift = event.modifierFlags.contains(.shift)
         if !hasMarkedText() {
             if event.keyCode == 53 { cancelGesture(); remote?.action("reset"); return }
@@ -291,8 +299,11 @@ final class RemoteView: NSView, NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
         let text = plain(string)
         unmarkText()
-        guard let accepted = PlainText.valid(text), window?.isKeyWindow == true else { return }
-        remote?.action(accepted.count == 1 && accepted.utf8.count <= 32 ? "key" : "paste", ["text":accepted])
+        guard canType, let accepted = PlainText.valid(text) else { return }
+        // One composed glyph can contain several scalars, including joiners
+        // and variation selectors. Use the bounded text path when needed.
+        let single = WindowInput.parse(["op":"key","text":accepted]) != nil
+        remote?.action(single ? "key" : "paste", ["text":accepted])
     }
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         marked = plain(string)

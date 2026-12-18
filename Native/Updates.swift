@@ -1,230 +1,187 @@
 import AppKit
-import Foundation
+import Sparkle
 
-// An in-memory implementation lets tests exercise relaunch without writing
-// to the app's preferences or scheduling a network request.
-protocol UpdatePreferences: AnyObject {
-    func object(forKey key: String) -> Any?
-    func set(_ value: Any?, forKey key: String)
-}
-extension UserDefaults: UpdatePreferences {}
+// The Ed25519 signatures authenticate both the feed and the archive. In
+// addition, accept only a strictly newer, stable release of this application
+// with the expected asset on its own GitHub tag.
+enum UpdatePolicy {
+    static let releases = "https://github.com/aleksanderJunge/Twinpoint/releases"
+    static let feed = releases + "/latest/download/appcast.xml"
+    static let interval: TimeInterval = 6 * 60 * 60
+    static let preference = "updates.automatic" // Preserve the 0.4 opt-out.
 
-private final class NoReleaseRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+    static func automatic(in defaults:UserDefaults) -> Bool {
+        defaults.object(forKey:preference) as? Bool ?? true
+    }
+    static func due(last:Date?,now:Date) -> Bool {
+        guard let last else { return true }
+        return last > now || now.timeIntervalSince(last) >= interval
+    }
+
+    private static func components(_ version:String) -> [Int]? {
+        guard version.utf8.count <= 59 else { return nil }
+        let fields = version.split(separator:".",omittingEmptySubsequences:false)
+        guard fields.count == 3 else { return nil }
+        var result = [Int]()
+        for field in fields {
+            guard field.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let number = Int(field), String(number) == field else { return nil }
+            result.append(number)
+        }
+        return result
+    }
+
+    static func permits(version:String, build:String, url:URL?, installed:String, currentBuild:String,
+                        root:String = releases) -> Bool {
+        guard let candidate=components(version), let current=components(installed),
+              current.lexicographicallyPrecedes(candidate),
+              let number=Int(build), String(number)==build, let existing=Int(currentBuild),
+              number > existing, let url else { return false }
+        return url.absoluteString == "\(root)/download/v\(version)/Twinpoint-Update.zip"
+    }
+    static func page(for version:String) -> URL? {
+        guard components(version) != nil else { return nil }
+        return URL(string:"\(releases)/tag/v\(version)")
     }
 }
 
-@MainActor
-final class UpdateChecker {
-    private static let enabledKey = "updates.automatic"
-    private static let dateKey = "updates.lastCheck"
-    private static let pendingKey = "updates.pendingVersion"
-    private static let day: TimeInterval = 24 * 60 * 60
-    private let preferences: UpdatePreferences
-    private let installed: String
+@MainActor final class UpdateChecker: NSObject, SPUUpdaterDelegate {
+    private let defaults:UserDefaults
+    private let root:String
     private var started = false
     private var manual = false
-    private var timer: Timer?
-    private var wake: NSObjectProtocol?
-    private var request: Task<Void,Never>?
-
+    private lazy var controller = SPUStandardUpdaterController(startingUpdater:false,
+        updaterDelegate:self,userDriverDelegate:nil)
+    private var updater:SPUUpdater { controller.updater }
     var onChange: () -> Void = {}
     var onManualResult: (String) -> Void = { _ in }
-    var checking: Bool { request != nil }
-    private(set) var available: String?
-    var automatic: Bool {
-        get { preferences.object(forKey:Self.enabledKey) as? Bool ?? true }
+    private(set) var available:String?
+    private(set) var staged = false
+    private(set) var failure:String?
+    var checking:Bool { started && !staged && updater.sessionInProgress }
+    var automatic:Bool {
+        get { UpdatePolicy.automatic(in:defaults) }
         set {
             guard newValue != automatic else { return }
-            preferences.set(newValue,forKey:Self.enabledKey)
-            if !newValue && !manual { cancelRequest() }
-            schedule()
+            defaults.set(newValue,forKey:UpdatePolicy.preference)
+            if started { configure() }
             onChange()
         }
     }
 
-    convenience init() {
-        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
-        self.init(installed:version,preferences:UserDefaults.standard)
+    init(preferences:UserDefaults = .standard) {
+        defaults = preferences
+        #if UPDATE_TEST
+        root = Bundle.main.object(forInfoDictionaryKey:"TestReleaseRoot") as! String
+        #else
+        root = UpdatePolicy.releases
+        #endif
+        super.init()
     }
 
-    init(installed: String, preferences: UpdatePreferences) {
-        self.installed = installed
-        self.preferences = preferences
-        if let cached = preferences.object(forKey:Self.pendingKey) as? String,
-           Self.newer(cached,than:installed) { available = cached }
+    private func configure() {
+        if updater.automaticallyChecksForUpdates != automatic { updater.automaticallyChecksForUpdates = automatic }
+        if updater.automaticallyDownloadsUpdates != automatic { updater.automaticallyDownloadsUpdates = automatic }
     }
 
     func start() {
         guard !started else { return }
-        started = true
-        wake = NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,
-                                                                 object:nil,queue:.main) { [weak self] _ in
-            Task { @MainActor in self?.schedule() }
-        }
-        schedule()
-    }
-
-    func stop() {
-        started = false
-        timer?.invalidate()
-        timer = nil
-        if let wake { NSWorkspace.shared.notificationCenter.removeObserver(wake) }
-        wake = nil
-        cancelRequest()
-    }
-
-    private func cancelRequest() {
-        request?.cancel()
-        request = nil
-        manual = false
-    }
-
-    func checkNow() {
-        manual = true
-        check()
-    }
-
-    func openRelease() {
-        guard let available, Self.newer(available,than:installed),
-              let url = Self.releaseURL(available) else { return }
-        NSWorkspace.shared.open(url)
-    }
-
-    // One-shot timers plus an absolute persisted date cover sleep, quit,
-    // launch and a clock correction into the past without repeated polls.
-    func nextCheck(after now: Date) -> Date {
-        guard let last = preferences.object(forKey:Self.dateKey) as? Date, last <= now else { return now }
-        return max(now,last.addingTimeInterval(Self.day))
-    }
-
-    private func schedule() {
-        timer?.invalidate()
-        timer = nil
-        guard started, automatic, !checking else { return }
-        let now = Date()
-        let next = nextCheck(after:now)
-        guard next > now else { check(); return }
-        let pending = Timer(fire:next,interval:0,repeats:false) { [weak self] _ in
-            Task { @MainActor in self?.schedule() }
-        }
-        timer = pending
-        RunLoop.main.add(pending,forMode:.common)
-    }
-
-    private func check() {
-        // A manual check arriving during a scheduled one joins that request.
-        guard !checking else { return }
-        timer?.invalidate()
-        timer = nil
-        request = Task { [weak self] in
-            let version = try? await Self.fetchLatest()
-            guard !Task.isCancelled, let self else { return }
-            let notify = self.manual
-            self.manual = false
-            self.request = nil
-            let message = self.record(version,at:Date())
-            self.schedule()
-            self.onChange()
-            if notify { self.onManualResult(message) }
+        // Set the existing opt-out before Sparkle can schedule its first check.
+        defaults.set(automatic,forKey:"SUEnableAutomaticChecks")
+        defaults.set(automatic,forKey:"SUAutomaticallyUpdate")
+        do {
+            try updater.start()
+            started = true
+            failure = nil
+            configure()
+            if automatic && UpdatePolicy.due(last:updater.lastUpdateCheckDate,now:Date()) &&
+                !updater.sessionInProgress {
+                updater.checkForUpdatesInBackground()
+            }
+        } catch {
+            failure = error.localizedDescription
         }
         onChange()
     }
 
-    // Retain the last known update when offline. Store only the date, an
-    // opt-out preference and a validated version. Never store response URLs.
-    @discardableResult
-    func record(_ version: String?, at date: Date) -> String {
-        preferences.set(date,forKey:Self.dateKey)
-        guard let version, Self.components(version) != nil, Self.components(installed) != nil else {
-            return "Couldn’t check GitHub for a stable Mac release. Please try again later."
+    func checkNow() {
+        if !started { start() }
+        guard started else {
+            onManualResult(failure ?? "Twinpoint couldn’t start its updater.")
+            return
         }
-        available = Self.newer(version,than:installed) ? version : nil
-        preferences.set(available,forKey:Self.pendingKey)
-        if let available { return "Twinpoint \(available) is available. Open the release from the Twinpoint menu." }
-        return "Twinpoint \(installed) is up to date."
-    }
-
-    private nonisolated static func components(_ version: String) -> [Int]? {
-        guard version.utf8.count <= 59 else { return nil }
-        let fields = version.split(separator:".",omittingEmptySubsequences:false)
-        guard fields.count == 3 else { return nil }
-        var numbers = [Int]()
-        for field in fields {
-            guard field.utf8.allSatisfy({ (48...57).contains($0) }),
-                  let value = Int(field), String(value) == field else { return nil }
-            numbers.append(value)
+        guard !staged else { onManualResult("The verified update will install when you quit Twinpoint."); return }
+        guard !checking else { manual = true; return }
+        failure = nil
+        if automatic {
+            manual = true
+            updater.checkForUpdatesInBackground()
+        } else if updater.canCheckForUpdates {
+            // A user who opted out gets Sparkle's explicit download choice.
+            controller.checkForUpdates(nil)
         }
-        return numbers
+        onChange()
     }
 
-    nonisolated static func newer(_ version: String, than installed: String) -> Bool {
-        guard let latest = components(version), let current = components(installed) else { return false }
-        return current.lexicographicallyPrecedes(latest)
+    func openRelease() {
+        guard let available, let url=UpdatePolicy.page(for:available) else { return }
+        NSWorkspace.shared.open(url)
     }
 
-    private nonisolated static let releases = "https://github.com/aleksanderJunge/Twinpoint/releases"
-    nonisolated static func releaseURL(_ version: String) -> URL? {
-        guard components(version) != nil else { return nil }
-        return URL(string:"\(releases)/tag/v\(version)")
+    func feedURLString(for updater:SPUUpdater) -> String? {
+        root + "/latest/download/appcast.xml"
     }
 
-    private struct Release: Decodable {
-        struct Asset: Decodable {
-            let name: String
-            let browser_download_url: String
-            let state: String?
+    func updater(_ updater:SPUUpdater,shouldProceedWithUpdate item:SUAppcastItem,
+                 updateCheck:SPUUpdateCheck) throws {
+        let info=Bundle.main.infoDictionary ?? [:]
+        guard let installed=info["CFBundleShortVersionString"] as? String,
+              let build=info["CFBundleVersion"] as? String,
+              UpdatePolicy.permits(version:item.displayVersionString,build:item.versionString,url:item.fileURL,
+                                   installed:installed,currentBuild:build,root:root) else {
+            throw CocoaError(.fileReadCorruptFile)
         }
-        let tag_name: String
-        let draft: Bool
-        let prerelease: Bool
-        let assets: [Asset]
     }
 
-    nonisolated static func validatedVersion(_ data: Data) -> String? {
-        guard let info = try? JSONDecoder().decode(Release.self,from:data),
-              !info.draft, !info.prerelease, info.tag_name.hasPrefix("v") else { return nil }
-        let version = String(info.tag_name.dropFirst())
-        let name = "Twinpoint-Mac.zip"
-        let expected = "\(releases)/download/\(info.tag_name)/\(name)"
-        guard components(version) != nil, info.assets.contains(where: {
-            $0.name == name && $0.browser_download_url == expected && ($0.state == nil || $0.state == "uploaded")
-        }) else { return nil }
-        return version
+    func updater(_ updater:SPUUpdater,didFindValidUpdate item:SUAppcastItem) {
+        available = item.displayVersionString
+        failure = nil
+        onChange()
     }
 
-    // Read public release metadata only. Never follow redirects, download
-    // an asset, replace the app or open a browser as a side effect.
-    nonisolated static func fetchLatest() async throws -> String {
-        let url = URL(string:"https://api.github.com/repos/aleksanderJunge/Twinpoint/releases/latest")!
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.urlCredentialStorage = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 25
-        let session = URLSession(configuration:config,delegate:NoReleaseRedirects(),delegateQueue:nil)
-        defer { session.invalidateAndCancel() }
-        var query = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
-        query.httpMethod = "GET"
-        query.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
-        query.setValue("Twinpoint-UpdateChecker",forHTTPHeaderField:"User-Agent")
-        let (stream,response) = try await session.bytes(for:query)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url else {
-            throw URLError(.badServerResponse)
-        }
-        let limit = 1_048_576
-        guard http.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
-        var data = Data()
-        for try await byte in stream {
-            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
-            data.append(byte)
-        }
-        guard let value = validatedVersion(data) else { throw URLError(.cannotParseResponse) }
-        return value
+    // Sparkle owns the staged, verified installation. Keeping this cycle open
+    // suppresses the later "restart now" reminder during a connected session.
+    // Deliberately never invoke the immediate-install block or terminate here.
+    func updater(_ updater:SPUUpdater,willInstallUpdateOnQuit item:SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler:@escaping () -> Void) -> Bool {
+        available = item.displayVersionString
+        staged = true
+        finish("Twinpoint \(item.displayVersionString) is verified. It will install when you quit.")
+        return true
+    }
+
+    func updaterDidNotFindUpdate(_ updater:SPUUpdater,error:Error) {
+        available = nil
+        failure = nil
+        finish("You’re up to date.")
+    }
+
+    func updater(_ updater:SPUUpdater,didAbortWithError error:Error) {
+        guard !staged else { return }
+        let problem = error as NSError
+        if problem.domain == SUSparkleErrorDomain && problem.code == SUError.noUpdateError.rawValue { return }
+        failure = problem.localizedDescription
+        finish("The update couldn’t be installed. " + problem.localizedDescription)
+    }
+
+    func updater(_ updater:SPUUpdater,didFinishUpdateCycleFor updateCheck:SPUUpdateCheck,error:Error?) {
+        onChange()
+    }
+
+    private func finish(_ text:String) {
+        onChange()
+        guard manual else { return }
+        manual = false
+        DispatchQueue.main.async { [weak self] in self?.onManualResult(text) }
     }
 }

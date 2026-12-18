@@ -59,7 +59,7 @@ struct Setup: View {
         .controlSize(.large)
         .sheet(isPresented:$app.checkingAccess) {
             VStack(alignment:.leading,spacing:16) {
-                Text("Check host permissions").font(.title2.bold())
+                Text("Check sharing permissions").font(.title2.bold())
                 PermissionSetup(app:app, inSession:true)
             }
             .padding(24).frame(width:424).fixedSize(horizontal:true,vertical:true)
@@ -85,13 +85,14 @@ struct Setup: View {
                 let guests = app.guestCount == 1 ? "1 guest" : "\(app.guestCount) guests"
                 return app.guestCount == 0 ? "No guests connected." : "\(guests) connected."
             }
-            return "Each shared window opens on your desktop."
+            if let host=app.returnRoom?.members[ReturnRoom.viewerID] { return "You and \(host.name) can both share windows." }
+            return "Sharing back requires Twinpoint 0.5 or newer on both Macs."
         }
     }
 
     @ViewBuilder private var launch: some View {
         if let version = app.updateVersion {
-            Button("Twinpoint \(version) is available on GitHub ↗") { app.updates.openRelease() }
+            Button(app.updates.staged ? "Twinpoint \(version) will install on quit ↗" : "Twinpoint \(version) on GitHub ↗") { app.updates.openRelease() }
                 .buttonStyle(.link).controlSize(.regular)
         }
         Picker("Session",selection:$app.joinMode) {
@@ -190,7 +191,7 @@ struct Setup: View {
             digits(request.code)
             Text("Interaction lets this person edit and copy text or activate controls in any window you share during this session. They could send information or make purchases. Only allow someone you trust.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            Button("Check Host Permissions…") { app.showAccessCheck() }.buttonStyle(.link).controlSize(.regular)
+            Button("Sharing Permissions…") { app.showAccessCheck() }.buttonStyle(.link).controlSize(.regular)
             HStack {
                 Button("Decline") { app.decide(request.id,allow:nil) }.keyboardShortcut(.cancelAction)
                 Spacer()
@@ -202,25 +203,48 @@ struct Setup: View {
 
     private var windowStatus: String {
         if app.room != nil {
+            if !app.demo && app.incomingCount > 0 {
+                let count = app.sendingCount == 1 ? "Sharing 1 window." : "Sharing \(app.sendingCount) windows."
+                if app.openCount < app.incomingCount {
+                    return "\(count) \(app.openCount) of \(app.incomingCount) received windows open. Reopen copies in the Twinpoint menu."
+                }
+                return "\(count) Receiving \(app.incomingCount == 1 ? "1 window" : "\(app.incomingCount) windows")."
+            }
             if app.sharedCount == 0 {
                 return app.demo ? "Open the examples or choose a window from another app. Only other apps require Accessibility for interaction." : "No windows shared yet."
             }
             let count = app.sharedCount == 1 ? "1 window shared." : "\(app.sharedCount) windows shared."
+            if !app.demo && app.guestCount == 1 { return count }
             return count + " Use the Twinpoint menu to stop sharing or change access."
         }
-        if app.sharedCount == 0 { return "Waiting for the host to share a window." }
+        if app.sharedCount == 0 { return "No windows received yet." }
         if app.openCount < app.sharedCount {
             return "\(app.openCount) of \(app.sharedCount) windows open. Reopen individual windows from the Twinpoint menu."
         }
         return app.openCount == 1 ? "1 shared window open." : "\(app.openCount) shared windows open."
     }
 
+    @ViewBuilder private func accessControls(_ member:Member) -> some View {
+        let allowed = app.hub?.controls(member.id) == true
+        HStack(spacing:10) {
+            Label(allowed ? "\(member.name) can interact" : "\(member.name) can view",
+                  systemImage:allowed ? "cursorarrow.click.2" : "eye")
+                .font(.callout).lineLimit(2)
+            Spacer(minLength:4)
+            Button(allowed ? "Revoke Interaction" : "Allow Interaction…") { app.confirmControl(member.id) }
+        }.controlSize(.regular)
+    }
+
     @ViewBuilder private var hostControls: some View {
         if app.step == .connected || app.sharedCount > 0 {
             Text(windowStatus).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
         }
+        if !app.demo && app.step == .connected && app.sendingCount > 0 && app.guestCount == 1,
+           let guest=app.room?.members.values.first(where:{ $0.id != 0 }) {
+            accessControls(guest)
+        }
         HStack {
-            Button("Check Host Permissions…") { app.showAccessCheck() }
+            Button("Sharing Permissions…") { app.showAccessCheck() }
             Spacer()
             if !app.demo && app.step == .connected && app.guestCount < 5 {
                 Button("Invite Someone…") { app.showInvite() }
@@ -243,7 +267,33 @@ struct Setup: View {
         if app.room != nil { hostControls }
         else {
             Text(windowStatus).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
-            Button("Leave Session") { app.end() }.controlSize(.regular)
+            if let host=app.returnRoom?.members[ReturnRoom.viewerID] {
+                Divider()
+                HStack {
+                    Text(app.sendingCount == 0 ? "Share privately with \(host.name)" :
+                         app.sendingCount == 1 ? "Sharing 1 window with \(host.name)" : "Sharing \(app.sendingCount) windows with \(host.name)")
+                        .fontWeight(.medium).lineLimit(2)
+                    Spacer()
+                    Button("Permissions…") { app.showAccessCheck() }.buttonStyle(.link).controlSize(.regular)
+                }
+                if app.sendingCount > 0 {
+                    accessControls(host)
+                } else {
+                    Text("Only the person who invited you can see these windows. They start in view-only mode.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            }
+            HStack {
+                Button("Leave Session") { app.end() }
+                Spacer()
+                if app.sendingCount > 0 {
+                    Button("Stop Sharing") { app.sharing?.stopAll() }
+                }
+                if app.returnRoom != nil && app.sendingCount < Surface.limit {
+                    Button(app.sendingCount == 0 ? "Share Window…" : "Share Another…") { app.choose() }
+                        .disabled(!app.canAddWindow)
+                }
+            }.controlSize(.regular)
         }
     }
 }

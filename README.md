@@ -1,45 +1,43 @@
 # Twinpoint
 
-Share a few Mac windows with someone. Keep using the originals as usual. Each shared window opens as its own native window on the guest’s Mac, with a separate pointer for each person. The session window stays open. Reopen it from the Dock, the pointer menu or **Window → Show Twinpoint** (⌘0).
+Share individual Mac windows with a friend. Work in your own apps as usual. Their copies open beside their apps, each with a Dock icon and a small Twinpoint badge. You each have a pointer, and **either of you can share a window**.
 
-**[Download Twinpoint 0.4.3 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.3/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.3) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
+**[Download Twinpoint 0.5.0 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.0/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.0) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
 
-![A single guest window with the host’s green pointer over the Window Lab sample](docs/native-window.png)
+![A guest window with the other person’s green pointer over the Window Lab sample](docs/native-window.png)
 
-**Upgrading** — Install 0.4.3 on both Macs for the source app icons and expanded background interaction. Quit the old copy between sessions, open the new one, verify access and send a fresh invite. Guests on earlier 0.4 builds can still join.
-
-**First launch** — For interactive hosting, request **Host control** and choose **Verify Access**. Twinpoint checks app control and pointer permission, then sends a test movement to its own panel. For connections on the same network, request Local Network access. Guests and people trying the examples can skip Accessibility. Choose **Continue**. [Setup and update controls](docs/windows.md#first-run)
-
-## Try it on one Mac
-
-<img src="docs/native-trial.png" alt="The local trial offers Open Examples or Share Window" width="412">
-
-1. Unzip the package, open **Twinpoint.app** and choose **Try on this Mac → Open Examples**.
-2. Two originals and their two live copies open. Edit a field, drag a slider or move the circle in a copy. Check its original. Try editing the other document directly.
-3. Move or minimise a copy. Close it with **⌘W** and reopen it from the Twinpoint pointer icon in the menu bar. Choose **End Session** when you're done.
-
-These disposable examples use real AppKit windows, capture and an encrypted loopback connection. They work without Accessibility access. For a separate app, open **Examples/Window Lab.app** and use **Try on this Mac → Share Window**.
+**Upgrading from 0.4** — Download the Mac ZIP once on each Mac. Quit the old app between sessions, unzip the download, and move Twinpoint.app to a writable Applications folder. Open that copy and create a fresh invitation. Earlier 0.4 clients can join for one-way sharing.
 
 ## Share with a friend
 
-<img src="docs/native-setup.png" alt="The small Share and Join panel" width="412">
+1. Open Twinpoint on both Macs. To let someone interact with your windows, request **Window control**. Return from System Settings and wait for **Permissions verified**. Use **Local Network** for the same Wi-Fi or Ethernet. Viewers can skip control permission.
+2. Choose **Share** and create an invite. Send it privately. Your guest chooses **Join**. If they receive a reply code, have them send it back for you to paste into Twinpoint.
+3. Compare the six digits before admitting your guest. **View Only** lets them point. **Allow Interaction** also lets them change data and copy selected text in supported controls.
+4. Choose the exact window in the macOS picker. Add more through the Twinpoint pointer menu. Guests see the windows you choose, including ones you add later.
+5. To go the other way, the guest chooses **Share Window** in their connected panel. Only the inviter receives these windows. The guest controls the separate **Allow Interaction** and **Stop Sharing** buttons.
 
-Use **0.4 on both Macs**. Choose **Local** for the same Wi-Fi or **Internet** for different homes. Send your guest a private invitation. If they get a reply code, paste it back into Twinpoint. Compare the six digits before choosing **View Only** or **Allow Interaction**.
+<img src="docs/sharing-back.png" alt="A guest sharing a window privately with the inviter" width="412">
 
-Choose an exact window in the macOS picker. Use **Share Another Window** from the menu bar to add more, including other documents from the same app. Up to five guests can join and up to six windows can be shared at once.
+Up to five guests can join. The inviter shares with everyone admitted. Each guest shares back privately with the inviter. Each Mac can publish up to six windows and receive up to six at once. Only invite people you trust. Revoke access from the pointer menu at any time.
 
-- The host keeps using the original apps. Each guest controls their own window layout, zoom and minimisation.
-- Each open copy in a two-Mac session has a separate Dock icon. Look for the small Twinpoint badge in the lower-right corner. Click the icon to return to the document. Right-click for its title.
-- Click an exposed guest window once to interact. Supported host controls can work while another app is in front. For a pointer gesture, keep its path clear and the original window selected in its app. [Background window limits](docs/windows.md#background-windows)
-- Standard buttons, sliders, scrolling, editable fields and some canvas drags work when the source app supports them. Host Accessibility permission is required to interact with other apps. [What works and what stays local](docs/windows.md#interacting-with-a-window)
-- Access lasts for the session and applies to windows you add later. Only admit people you trust. Use the menu bar to revoke interaction for one person or everyone, stop individual windows, or end the session.
+**Working in the background** — Click a field in your active copy and type. Many controls can respond even when another app covers the original. Raw pointer gestures need a clear path. Secure fields, system prompts and some custom or browser-based editors cannot be controlled. [What works](docs/windows.md#background-windows)
 
-The host runs the session directly. There is no account, voice call, hosted room or relay. Automatic Internet pairing uses [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/faq/) for address discovery. Some routers block direct UDP. [Network details](docs/internet.md)
+**Reopening windows** — Closing the panel leaves the session running. Use the Dock, the pointer menu → **Show Twinpoint**, or **⌘0**. Closing a remote copy leaves the original open. Reopen it from the pointer menu.
 
-Twinpoint checks GitHub for a newer stable Mac release once a day while running. A menu bar arrow and a setup link appear when an update is available. You choose when to download and install it. Turn off **Automatically Check for Updates** in the pointer menu to skip the GitHub request.
+## Try it on one Mac
+
+Choose **Try on this Mac → Open Examples**. Edit a field, drag a slider or move the circle in a copy. Watch its original change. The examples use real AppKit windows, capture and a private encrypted connection on your Mac. They work without Accessibility access.
+
+For a separate app, open **Examples/Window Lab.app** and use **Try on this Mac → Share Window**. Choose **End Session** when you finish.
+
+## Connections and updates
+
+The session runs directly between Macs. There is no account, server to operate, relay, microphone or audio stream. Automatic Internet pairing uses [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/faq/) for address discovery. Some routers block direct UDP. [Network details](docs/internet.md)
+
+Starting with 0.5.0, Twinpoint automatically checks the latest stable GitHub release, verifies the signed feed and download, then installs **when you quit Twinpoint**. Ongoing sessions stay connected. Turn off **Install Updates on Quit** in the pointer menu to opt out of future automatic checks and downloads. [Updates and permissions](docs/windows.md#updates)
 
 ## Compatibility
 
-The app and Window Lab are universal binaries for **Apple silicon and Intel, macOS 15.2 or later**. This prototype is ad-hoc signed and lacks Apple notarization. macOS may block downloaded apps. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.4.3/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
+Apple silicon and Intel, **macOS 15.2 or later**. The apps are ad-hoc signed and lack Apple notarization. macOS may block a download or require you to re-approve control after an update. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.0/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
 
-The [0.3 release](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0) remains available for the board, offline Linux desktop and Windows/Linux guests. Use matching versions on all computers. [0.3 guide](docs/guide.md) · [0.4 test coverage](docs/windows.md#verification)
+[Twinpoint 0.3](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0) remains available for the board, offline Linux desktop and Windows/Linux guests. [0.3 guide](docs/guide.md) · [0.5 test coverage](docs/windows.md#verification)

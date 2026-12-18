@@ -50,8 +50,8 @@ extension NativeApp: NSMenuDelegate {
         // SwiftUI model. Redraw the panel in place, even when it is closed.
         objectWillChange.send()
         guard let button = statusItem?.button else { return }
-        let count = sharedCount
-        let control = room?.members.keys.contains { hub?.controls($0) == true } ?? false
+        let count = demo ? sendingCount : sendingCount + incomingCount
+        let control = publisher?.members.keys.contains { hub?.controls($0) == true } ?? false
         let title = request != nil ? "Join request" :
             control ? "Interaction enabled" : guestCount > 0 || (room == nil && step == .connected) ? "Connected" :
             room != nil ? "Hosting" : active ? "Connecting" : "Twinpoint"
@@ -61,7 +61,8 @@ extension NativeApp: NSMenuDelegate {
         button.imagePosition = .imageLeading
         let indicator = updateVersion == nil ? "" : " ↑"
         button.title = (active ? (request != nil ? " •" : count > 0 ? " \(count)" : " ·") : "") + indicator
-        button.toolTip = "Twinpoint — \(title)" + (updateVersion.map { " · Update \($0) available" } ?? "")
+        let updateText = updates.staged ? "installs on quit" : "available"
+        button.toolTip = "Twinpoint — \(title)" + (updateVersion.map { " · Update \($0) \(updateText)" } ?? "")
         button.setAccessibilityLabel("Twinpoint")
     }
 
@@ -102,10 +103,10 @@ extension NativeApp: NSMenuDelegate {
                 owner.beginDemo()
             }
         } else {
-            if let host = room, let hub {
-                action("Check Host Permissions…","hand.raised") { $0.showAccessCheck() }
+            if let host = publisher, let hub {
+                action("Check Sharing Permissions…","hand.raised") { $0.showAccessCheck() }
                 if request != nil { action("Review Join Request…","person.badge.plus") { $0.showPanel() } }
-                if !demo && host.members.count < 6 && request == nil {
+                if room != nil && !demo && host.members.count < 6 && request == nil {
                     action("Invite Someone…","person.badge.plus") { $0.showInvite() }
                 }
                 if canAddWindow {
@@ -113,8 +114,8 @@ extension NativeApp: NSMenuDelegate {
                 }
                 if demo && hub.surfaces.isEmpty { action("Open Examples","rectangle.on.rectangle") { $0.examples() } }
                 let people = host.members.values.filter { $0.id > 0 }.sorted { $0.id < $1.id }
-                if !people.isEmpty {
-                    heading(demo ? "On this Mac" : "People")
+                if !people.isEmpty && (returnRoom == nil || !hub.surfaces.isEmpty) {
+                    heading(demo ? "On this Mac" : returnRoom != nil ? "Access to your windows" : "People")
                     for p in people {
                         let active = hub.controls(p.id)
                         let label = "\(p.name) · \(active ? "Can interact" : "View only")"
@@ -126,7 +127,7 @@ extension NativeApp: NSMenuDelegate {
                             guard owner.hub?.controls(p.id) == active else { return }
                             owner.confirmControl(p.id)
                         }
-                        if !demo { action("Remove from Session",at:sub) { $0.room?.remove(p.id) } }
+                        if room != nil && !demo { action("Remove from Session",at:sub) { $0.room?.remove(p.id) } }
                         if let state = hub.status(p.id) {
                             sub.addItem(.separator())
                             let counts = "\(state.pointers) points · \(state.accepted) of \(state.actions) events passed host checks"
@@ -170,6 +171,17 @@ extension NativeApp: NSMenuDelegate {
                     }
                 }
             }
+            for id in received.keys.sorted() {
+                guard let incoming=received[id], !incoming.entries.isEmpty,
+                      let member=room?.members[id] else { continue }
+                heading("From \(member.name)")
+                for entry in incoming.entries.sorted(by:{ $0.info.id < $1.info.id }) {
+                    let surface = entry.info.id
+                    action(entry.info.title, entry.hidden ? "macwindow.badge.plus" : "macwindow") { owner in
+                        owner.received[id]?.present(surface)
+                    }
+                }
+            }
             menu.addItem(.separator())
             action(room != nil ? "End Session" : "Leave Session","xmark.circle") { $0.end() }
         }
@@ -177,15 +189,19 @@ extension NativeApp: NSMenuDelegate {
         if let version = updateVersion {
             action("View Twinpoint \(version) on GitHub…","arrow.up.circle.fill") { $0.updates.openRelease() }
         }
-        if updates.checking {
+        if updates.staged {
+            menu.addItem(withTitle:"Verified · Installs on Quit",action:nil,keyEquivalent:"")
+        } else if updates.checking {
             menu.addItem(withTitle:"Checking for Updates…",action:nil,keyEquivalent:"")
         } else {
             action("Check for Updates…","arrow.triangle.2.circlepath") { $0.updates.checkNow() }
         }
-        action("Automatically Check for Updates") { owner in
+        action("Install Updates on Quit") { owner in
             owner.updates.automatic.toggle()
         }
         menu.items.last?.state = updates.automatic ? .on : .off
+        menu.items.last?.toolTip = updates.staged ? "Changes apply to future updates. This update is ready to install." :
+            "Check GitHub automatically, verify signed updates, then install when you quit Twinpoint."
         menu.addItem(.separator())
         menu.addItem(withTitle:"Quit Twinpoint",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
     }

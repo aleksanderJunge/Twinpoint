@@ -3,8 +3,11 @@ import argparse
 import hashlib
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
+import tempfile
 import zipfile
+from sparkle_feed import generate, sdk
 
 root = Path(__file__).resolve().parents[1]
 args = argparse.ArgumentParser()
@@ -33,25 +36,32 @@ lab = "Examples/Window Lab.app/Contents/MacOS/WindowLab"
 viewers = tuple(f"Twinpoint.app/Contents/Helpers/Twinpoint Window {i}.app/Contents/MacOS/TwinpointWindow"
                 for i in range(1,7))
 executables = (entry,helper,lab) + viewers
-with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-    for app, folder, bundle in [
-        ("Twinpoint.app", "", "local.twinpoint.windows"),
-        ("Window Lab.app", "Examples/", "local.twinpoint.windows.lab")
-    ]:
-        path = build/app
-        subprocess.run(["codesign","--verify","--deep","--strict",str(path)],check=True)
-        info = plistlib.loads((path/"Contents/Info.plist").read_bytes())
-        check(info["CFBundleIdentifier"] == bundle and info["CFBundleShortVersionString"] == version,
-              "Use a fresh production build of "+app)
-        for child in sorted(path.rglob("*")):
-            check(not child.is_symlink(), "Unexpected symlink")
-            if not child.is_file() or child.name.startswith("."):
-                continue
-            key = folder + str(child.relative_to(build))
-            if key in executables:
-                archs = subprocess.check_output(["lipo","-archs",str(child)]).decode().split()
-                check(set(archs) == {"arm64","x86_64"},"Expected universal "+key)
-            z.write(child,key)
+# Sign the app-only archive. Copy its exact representation (including
+# Sparkle's framework symlinks) into the larger first-install download.
+sparkle = sdk()
+app = build/"Twinpoint.app"
+check(plistlib.loads((app/"Contents/Info.plist").read_bytes()) ==
+      plistlib.loads((root/"Native/Info.plist").read_bytes()), "Use a fresh production build")
+for name in executables + ("Twinpoint.app/Contents/Frameworks/Sparkle.framework/Sparkle",):
+    path = build/name.removeprefix("Examples/")
+    archs = subprocess.check_output(["lipo","-archs",str(path)]).decode().split()
+    check(set(archs) == {"arm64","x86_64"}, "Expected universal "+name)
+with tempfile.TemporaryDirectory(dir=build) as stage:
+    signed, appcast = generate(app, Path(stage), sparkle)
+    update, feed = out/signed.name, out/appcast.name
+    shutil.copyfile(signed,update)
+    shutil.copyfile(appcast,feed)
+shutil.copyfile(update,package)
+with zipfile.ZipFile(package, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    path = build/"Window Lab.app"
+    subprocess.run(["codesign","--verify","--deep","--strict",str(path)],check=True)
+    info = plistlib.loads((path/"Contents/Info.plist").read_bytes())
+    check(info["CFBundleIdentifier"] == "local.twinpoint.windows.lab" and
+          info["CFBundleShortVersionString"] == version, "Use a fresh Window Lab build")
+    for child in sorted(path.rglob("*")):
+        check(not child.is_symlink(), "Unexpected example symlink")
+        if child.is_file() and not child.name.startswith("."):
+            z.write(child,"Examples/"+str(child.relative_to(build)))
     z.write(root/"Native/Start Here.txt","Start Here.txt")
     z.write(root/"docs/windows.md","Guide.md")
 with zipfile.ZipFile(package) as z:
@@ -66,6 +76,15 @@ with zipfile.ZipFile(package) as z:
     check(not any(f.startswith(("build/","Twinpoint.app/Contents/Resources/Virtual/",
                                "Twinpoint.app/Contents/Resources/UI/")) for f in z.namelist()),
           "Unexpected classic app content")
+for archive in (package,update):
+    with tempfile.TemporaryDirectory(dir=build) as temp:
+        subprocess.run(["ditto","-x","-k",archive,temp],check=True)
+        bundle = Path(temp)/"Twinpoint.app"
+        subprocess.run(["codesign","--verify","--deep","--strict",bundle],check=True)
+        check((bundle/"Contents/Frameworks/Sparkle.framework/Sparkle").is_symlink(),
+              "Broken updater framework")
+        check((bundle/"Contents/MacOS/Twinpoint").read_bytes() == (build/entry).read_bytes(),
+              "Bundle changed during packaging")
 git("archive","--format=zip","--prefix=Twinpoint/","--output="+str(source),"HEAD")
 with zipfile.ZipFile(source) as z:
     check(z.testzip() is None and z.comment == git("rev-parse","HEAD"),"Incorrect source revision")
@@ -73,7 +92,7 @@ with zipfile.ZipFile(source) as z:
         if file:
             check(z.read("Twinpoint/"+file) == (root/file).read_bytes(), "Changed source "+file)
 with (out/"SHA256SUMS.txt").open("w",encoding="utf-8") as sums:
-    for path in (package,source):
+    for path in (package,source,update,feed):
         print(hashlib.sha256(path.read_bytes()).hexdigest()+"  "+path.name,file=sums)
         print(path.name,path.stat().st_size,"bytes")
 print("Packaged Twinpoint",version,git("rev-parse","--short","HEAD").decode())

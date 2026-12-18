@@ -20,7 +20,7 @@ enum CaptureSize {
 final class WindowSharing: NSObject, SCContentSharingPickerObserver {
     private let picker = SCContentSharingPicker.shared
     private let hub: WindowHub
-    private weak var room: HostRoom?
+    private weak var room: WindowRoom?
     private var sources = [Int:CapturedWindow]()
     private(set) var examples = [Int:ExampleDocument]()
     private var buildingExamples = false
@@ -35,10 +35,10 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
     var notify: (String) -> Void = { _ in }
     var finishedPicking: (Bool) -> Void = { _ in }
     var paused = false {
-        didSet { if paused { for source in sources.values { source.interaction.clear() } } }
+        didSet { if paused { hub.cancelInputs() } }
     }
 
-    init(hub: WindowHub, room: HostRoom) {
+    init(hub: WindowHub, room: WindowRoom) {
         self.hub = hub
         self.room = room
         super.init()
@@ -49,20 +49,21 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
             self?.examples[s]?.reset(who)
         }
         hub.onInput = { [weak self] s, who, input in
-            guard let self, let source = self.sources[s] else { return "Sharing has ended." }
+            guard let self, let source = self.sources[s] else { return InputResult("Sharing has ended.") }
             guard !self.paused, !self.picking else {
                 source.interaction.reset(who)
-                return self.picking ? "Wait for the host to finish choosing a window." : "Input is paused while the host reviews access."
+                return InputResult(self.picking ? "Wait for the owner to finish choosing a window." : "Input is paused while the owner reviews access.")
             }
             if let sample = self.examples[s] {
-                return sample.controller.apply(input,by:who,to:sample)
+                return InputResult(sample.controller.apply(input,by:who,to:sample))
             }
             switch self.resolve(source) {
             case .failure(let reason):
                 source.interaction.reset(who)
-                return reason.message
+                return InputResult(reason.message)
             case .success(let window):
-                return source.interaction.apply(input,by:who,to:window)
+                let problem=source.interaction.apply(input,by:who,to:window)
+                return InputResult(problem,receipt:window.takeReceipt())
             }
         }
         hub.onCopy = { [weak self] s, who in
@@ -93,7 +94,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         picker.maximumStreamCount = Surface.limit
         if !observing { picker.add(self); observing = true }
         picking = true
-        for source in sources.values { source.interaction.clear() }
+        hub.cancelInputs()
         picker.isActive = true
         picker.present(using:.window)
     }
@@ -255,6 +256,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
             if examples.isEmpty { hub.revokeAll() }
         }
         hub.retire(id)
+        if sources.isEmpty && room is ReturnRoom { hub.revokeAll() }
         if lastID == id { lastID = nil; lastPoint = nil }
         deactivateIfIdle()
     }

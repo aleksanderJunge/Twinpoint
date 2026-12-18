@@ -54,7 +54,8 @@ struct TextChange: Equatable {
     static func plan(_ input: WindowInput, selected: NSRange, in value: String, multiline: Bool) -> TextChange? {
         let text = value as NSString
         guard text.length <= 1_000_000, selected.location >= 0, selected.length >= 0,
-              selected.location <= text.length, selected.length <= text.length - selected.location else { return nil }
+              selected.location <= text.length, selected.length <= text.length - selected.location,
+              Range(selected,in:value) != nil else { return nil }
         let lo=selected.location, hi=NSMaxRange(selected)
         func replace(_ str:String) -> TextChange { TextChange(selection:selected,insert:str) }
         func move(_ start:Int,_ end:Int) -> TextChange {

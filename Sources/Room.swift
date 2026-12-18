@@ -9,6 +9,7 @@ private final class Visitor {
     var name = ""
     var code = ""
     var admitted = false
+    var shareBack = false
     var lastPress: TimeInterval = 0
     var lastAsk: TimeInterval = 0
     var lastWarning: TimeInterval = 0
@@ -26,6 +27,10 @@ final class HostRoom {
     var onAdmit: (Member) -> Void = { _ in }
     var onRemove: (Int) -> Void = { _ in }
     var onWindowPacket: (Int, Message) -> Void = { _, _ in }
+    var onShareBack: (Member) -> Void = { _ in }
+    var onShareBackEnd: (Int) -> Void = { _ in }
+    var onSharedPacket: (Int, Message) -> Void = { _, _ in }
+    var onSharedImage: (Int, Data) -> Void = { _, _ in }
     let board = Board()
     let demo: Bool
     let online: Bool
@@ -148,6 +153,7 @@ final class HostRoom {
                 let name = clean(m.str("name"), limit: 24)
                 guard !name.isEmpty else { link.close(); return }
                 v.name = name
+                v.shareBack = self.nativeWindows && !self.demo && m.flag("shareBack")
                 if self.online || self.nativeWindows {
                     self.secret = randomBytes(24).token
                     self.onTicketUsed(id)
@@ -160,7 +166,16 @@ final class HostRoom {
                 return
             } else if let member = self.members[id], v.admitted {
                 if self.nativeWindows {
-                    self.onWindowPacket(id, m)
+                    // The wire direction and message type define the owner.
+                    // A guest can never send a roster, replace our own
+                    // surfaces or send a guest image to another participant.
+                    switch m.str("t") {
+                    case "action", "pointer", "seen", "hidden", "show", "gone":
+                        self.onWindowPacket(id,m)
+                    case "surface", "retire", "access", "marker", "feedback", "selection":
+                        if v.shareBack { self.onSharedPacket(id,m) }
+                    default: break
+                    }
                     return
                 }
                 switch m.str("t") {
@@ -200,7 +215,15 @@ final class HostRoom {
         visitor.admitted = true
         let member = Member(id: id, name: visitor.name, color: color)
         members[id] = member
-        visitor.link.send(["t": "self", "id": id, "demo": demo, "online": online, "v": nativeWindows ? 4 : 1])
+        if visitor.shareBack {
+            visitor.link.allowWindowFrames { [weak self] bytes in
+                guard let self, self.members[id] != nil, self.running else { return }
+                self.onSharedImage(id,bytes)
+            }
+            onShareBack(member)
+        }
+        visitor.link.send(["t": "self", "id": id, "demo": demo, "online": online,
+                           "v": nativeWindows ? 4 : 1,"shareBack":visitor.shareBack])
         publish(roster)
         if nativeWindows {
             if members[id] != nil { onAdmit(member) }
@@ -226,6 +249,7 @@ final class HostRoom {
         guard let guest = guests.removeValue(forKey: id), !stopped else { return }
         onDepart(id)
         if guest.admitted {
+            if guest.shareBack { onShareBackEnd(id) }
             if let member=members[id] { releaseSeat(member) }
             members[id] = nil
             if nativeWindows { onRemove(id) } else { board.removePeer(id) }
@@ -439,13 +463,18 @@ final class GuestRoom {
     var onEnd: (String) -> Void = { _ in }
 
     var onImage: (Data) -> Void = { _ in }
+    private(set) var shareBack = false
+    private(set) var localConnection = false
+    var onViewerPacket:(Message) -> Void = { _ in }
 
-    init(invite: Invitation, name: String, nativeWindows: Bool = false) {
+    init(invite: Invitation, name: String, nativeWindows: Bool = false, offersShareBack:Bool = true) {
         let parameters = RoomIdentity.guestParameters(pin: invite.pin)
         let connection = NWConnection(host: .init(invite.ip), port: NWEndpoint.Port(rawValue: invite.port)!, using: parameters)
-        link = Link(connection, incoming: 4_000_000)
+        let offer = nativeWindows && offersShareBack
+        link = Link(connection, incoming:nativeWindows ? 16_384 : 4_000_000)
         link.onReady = { [weak self] in
-            self?.link.send(["t": "hello", "v": nativeWindows ? 4 : 1, "name": name, "secret": invite.secret])
+            self?.link.send(["t": "hello", "v": nativeWindows ? 4 : 1, "name": name,
+                             "secret": invite.secret,"shareBack":offer])
         }
         link.onMessage = { [weak self] m in
             guard let self else { return }
@@ -456,12 +485,18 @@ final class GuestRoom {
             case "self":
                 guard !self.admitted, self.waiting, !nativeWindows || m.num("v") == 4 else { self.link.close(); return }
                 self.admitted = true
+                self.localConnection = invite.ip != "127.0.0.1" && !m.flag("online") && !m.flag("demo")
                 if nativeWindows {
-                    self.link.onImage = { [weak self] data in self?.onImage(data) }
+                    self.shareBack = offer && m.flag("shareBack") && !m.flag("demo")
+                    self.link.allowWindowFrames { [weak self] data in self?.onImage(data) }
                 }
+            case "action","pointer","seen","hidden","show","gone":
+                if self.shareBack && self.admitted { self.onViewerPacket(m) }
+                else if !nativeWindows && self.admitted && t == "gone" { self.sendUI(m) }
+                return
             case "surface", "retire", "access", "marker", "feedback", "selection":
                 guard nativeWindows, self.admitted else { return }
-            case "roster", "state", "frame", "ink", "undo", "clearInk", "card", "delete", "gone",
+            case "roster", "state", "frame", "ink", "undo", "clearInk", "card", "delete",
                  "cursor", "ping", "notice": guard self.admitted else { return }
             default: return
             }
@@ -469,6 +504,8 @@ final class GuestRoom {
         }
         link.onClose = { [weak self] _ in
             guard let self else { return }
+            self.shareBack = false
+            self.localConnection = false
             self.timer?.invalidate()
             self.onEnd(self.admitted ? "The host ended your session or the connection was lost."
                        : self.waiting ? "Your request was declined or expired."
@@ -490,7 +527,13 @@ final class GuestRoom {
         if admitted { link.send(m) }
     }
 
+    func sendSharedWindow(_ packet:Data) {
+        if admitted && shareBack { link.send(packet) }
+    }
+
     func stop() {
+        shareBack = false
+        localConnection = false
         timer?.invalidate()
         link.onClose = nil
         link.close()

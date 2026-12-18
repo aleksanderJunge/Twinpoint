@@ -39,14 +39,27 @@ enum NativeTicket {
     @Published var networks = [String]()
     @Published private(set) var updateVersion: String?
     let updates = UpdateChecker()
-    @Published var checkingAccess = false
-    private static let reviewedKey = "permissions.reviewed.v2"
+    @Published var checkingAccess = false {
+        didSet { if !alertActive { sharing?.paused = checkingAccess } }
+    }
+    private static let reviewedKey = "permissions.reviewed.v3"
+    private static let controlKey = "permissions.hadControl"
     private var addresses = [[String:String]]()
     private(set) var room: HostRoom?
     private(set) var guest: GuestRoom?
     private(set) var hub: WindowHub?
     private(set) var sharing: WindowSharing?
     private(set) var windows: RemoteWindows?
+    private(set) var returnRoom: ReturnRoom?
+    private(set) var received = [Int:RemoteWindows]()
+    var publisher: WindowRoom? {
+        if let room { return room }
+        return returnRoom
+    }
+    var hasLocalConnection:Bool {
+        if let room { return !room.online && !room.demo && guestCount > 0 }
+        return guest?.localConnection == true
+    }
     private var internet = InternetRoom()
     private var clipboardStamp: Int?
     private var expiry: Timer?
@@ -60,11 +73,18 @@ enum NativeTicket {
     var online: Bool { room?.online == true }
     var active: Bool { room != nil || guest != nil || internet.joining }
     var guestCount: Int { max(0,(room?.members.count ?? 1) - 1) }
-    var sharedCount: Int { hub?.surfaces.count ?? windows?.entries.count ?? 0 }
-    var openCount: Int { windows?.entries.filter { !$0.hidden }.count ?? 0 }
+    var sendingCount:Int { hub?.surfaces.count ?? 0 }
+    var incomingCount:Int {
+        (windows?.entries.count ?? 0) + received.values.reduce(0) { $0 + $1.entries.count }
+    }
+    var sharedCount: Int { room == nil ? incomingCount : sendingCount }
+    var openCount: Int {
+        let visible = windows?.entries.filter { !$0.hidden }.count ?? 0
+        return visible + received.values.reduce(0) { $0 + $1.entries.filter { !$0.hidden }.count }
+    }
     var canAddWindow: Bool {
-        room?.running == true && sharing?.picking == false &&
-            sharing?.examples.isEmpty == true && sharedCount < Surface.limit
+        publisher?.running == true && sharing?.picking == false &&
+            sharing?.examples.isEmpty == true && sendingCount < Surface.limit
     }
     private var displayName: String {
         let value = clean(name,limit:24)
@@ -89,7 +109,9 @@ enum NativeTicket {
             self.updateStatus()
         }
         updates.onManualResult = { [weak self] result in self?.showUpdateResult(result) }
-        if UserDefaults.standard.bool(forKey:Self.reviewedKey) {
+        let defaults=UserDefaults.standard
+        let lostAccess=defaults.bool(forKey:Self.controlKey) && !AXIsProcessTrusted()
+        if defaults.bool(forKey:Self.reviewedKey) && !lostAccess {
             startUpdates()
         } else {
             step = .permissions
@@ -128,7 +150,7 @@ enum NativeTicket {
 
     func showAccessCheck() {
         if !active { reviewPermissions(); return }
-        guard room != nil, sharing?.picking != true else { return }
+        guard publisher != nil, sharing?.picking != true else { return }
         showPanel()
         checkingAccess = true
     }
@@ -137,6 +159,7 @@ enum NativeTicket {
         guard step == .permissions else { return }
         #if !NATIVE_TEST
         UserDefaults.standard.set(true,forKey:Self.reviewedKey)
+        UserDefaults.standard.set(AXIsProcessTrusted(),forKey:Self.controlKey)
         startUpdates()
         #endif
         startPage(join:joinMode)
@@ -149,7 +172,7 @@ enum NativeTicket {
         return false
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { updates.stop(); end() }
+    func applicationWillTerminate(_ notification: Notification) { end() }
     @objc private func privacyStop() { if active { end() } }
 
     func refreshNetworks() {
@@ -200,7 +223,7 @@ enum NativeTicket {
     }
     func report(_ text: String, error: Bool = false) {
         problem = error
-        message = text.replacingOccurrences(of:"Twinpoint 0.3.",with:"Twinpoint 0.4.")
+        message = text.replacingOccurrences(of:"Twinpoint 0.3.",with:"Twinpoint 0.5.")
     }
 
     func beginDemo() { openHost(localTest:true) }
@@ -223,19 +246,14 @@ enum NativeTicket {
         do {
             let host = try HostRoom(ip:ip,name:displayName,demo:localTest,online:direct,nativeWindows:true)
             room = host
-            let hub = WindowHub(host)
-            self.hub = hub
-            let sharing = WindowSharing(hub:hub,room:host)
-            self.sharing = sharing
-            hub.onChange = { [weak self] in self?.updateStatus() }
-            sharing.finishedPicking = { [weak self] ok in
-                guard let self else { return }
-                self.updateStatus()
-                if !ok && self.hub?.surfaces.isEmpty == true {
-                    self.report("No window selected. Try again when you’re ready.",error:true)
-                }
+            installPublisher(host)
+            host.onShareBack = { [weak self] member in self?.watchWindows(from:member) }
+            host.onShareBackEnd = { [weak self] id in
+                self?.received.removeValue(forKey:id)?.end()
+                self?.updateStatus()
             }
-            sharing.notify = { [weak self] text in self?.showProblem(text) }
+            host.onSharedPacket = { [weak self] id, message in self?.received[id]?.receive(message) }
+            host.onSharedImage = { [weak self] id, image in self?.received[id]?.receiveImage(image) }
             host.onProblem = { [weak self] reason in self?.end(reason) }
             host.sendUI = { [weak self] event in self?.hostEvent(event) }
             host.onTicketUsed = { [weak self] _ in
@@ -256,6 +274,58 @@ enum NativeTicket {
             host.start()
             updateStatus()
         } catch { end("Couldn’t start sharing. " + error.localizedDescription) }
+    }
+
+    private func installPublisher(_ channel:WindowRoom) {
+        let hub = WindowHub(channel)
+        self.hub = hub
+        let sharing = WindowSharing(hub:hub,room:channel)
+        self.sharing = sharing
+        hub.onChange = { [weak self] in self?.updateStatus() }
+        sharing.finishedPicking = { [weak self] ok in
+            guard let self else { return }
+            self.updateStatus()
+            if !ok && self.sendingCount == 0 { self.report("No window selected. Share when you’re ready.") }
+        }
+        sharing.notify = { [weak self] text in self?.showProblem(text) }
+    }
+
+    private func watchWindows(from member:Member) {
+        guard let room, let viewer=room.members[0], received[member.id] == nil else { return }
+        let id = member.id
+        let pair = ReturnRoom.pair(owner:member,viewer:viewer)
+        #if NATIVE_TEST
+        let receiver = RemoteWindows(nil)
+        #else
+        let receiver = RemoteWindows(nil,separate:true)
+        #endif
+        // A newly arriving window should not interrupt the owner's typing.
+        receiver.focusFirst = false
+        receiver.send = { [weak room] packet in
+            guard let bytes=json(packet) else { return }
+            room?.sendWindowData(bytes,to:id)
+        }
+        receiver.showSession = { [weak self] in self?.showPanel() }
+        receiver.otherSlots = { [weak self] in
+            guard let self else { return [] }
+            return Set(self.received.values.flatMap { $0.copies.values.map(\.slot) })
+        }
+        receiver.acceptsAdditionalWindow = { [weak self] in (self?.incomingCount ?? Surface.limit) < Surface.limit }
+        receiver.changed = { [weak self] in self?.updateStatus() }
+        receiver.onError = { [weak self] message in self?.showProblem(message) }
+        received[id] = receiver
+        receiver.receive(["t":"self","id":ReturnRoom.viewerID])
+        receiver.receive(["t":"roster","users":pair.values.map(\.info)])
+    }
+
+    private func enableSharingBack(_ connection:GuestRoom) {
+        guard connection.shareBack, room == nil, returnRoom == nil, let windows,
+              let owner=windows.members[windows.viewerID], let viewer=windows.members[0] else { return }
+        let channel = ReturnRoom(guest:connection,owner:owner,viewer:viewer)
+        returnRoom = channel
+        installPublisher(channel)
+        channel.start()
+        updateStatus()
     }
 
     private func hostEvent(_ event: Message) {
@@ -293,17 +363,23 @@ enum NativeTicket {
     private func ensurePermission() -> Bool {
         guard !checkingAccess else { return false }
         let access = HostAccess.current()
-        if access.ready { return true }
+        if access.ready {
+            #if !NATIVE_TEST
+            UserDefaults.standard.set(true,forKey:Self.controlKey)
+            #endif
+            return true
+        }
         // Never silently approve full interaction while the pointer gate
         // is closed. Only the local user can ask macOS to grant access.
-        report("Verify host permissions, then choose Allow Interaction again. View Only still works.",error:true)
+        report("Check sharing permissions, then choose Allow Interaction again. View Only still works.",error:true)
         showAccessCheck()
         return false
     }
 
     func confirmControl(_ id: Int) {
-        guard !alertActive, let host = room, let member = host.members[id], id > 0 else { return }
+        guard !alertActive, let host = publisher, let member = host.members[id], id > 0 else { return }
         if hub?.controls(id) == true { hub?.setAccess(id,allowed:false); return }
+        guard returnRoom == nil || sendingCount > 0 else { return }
         let alert = NSAlert()
         alert.messageText = "Allow \(member.name) to interact?"
         alert.informativeText = "They can edit and copy text or activate controls in windows you share during this session. This may change data, send information or make purchases. Only allow someone you trust. Revoke access from the Twinpoint menu at any time."
@@ -314,7 +390,8 @@ enum NativeTicket {
         let accepted = alert.runModal() == .alertSecondButtonReturn
         alertActive = false
         sharing?.paused = false
-        guard accepted, self.room === host, host.members[id] != nil,
+        guard accepted, self.publisher === host, host.members[id] != nil,
+              returnRoom == nil || sendingCount > 0,
               (demo && sharing?.examples.isEmpty == false) || ensurePermission() else { return }
         hub?.setAccess(id,allowed:true)
     }
@@ -418,7 +495,7 @@ enum NativeTicket {
             invite = ""
             step = .joining
             joinRoom(value,as:displayName)
-        } else { report("Paste a complete Twinpoint 0.4 invite.",error:true) }
+        } else { report("Paste a complete Twinpoint window invitation.",error:true) }
         updateStatus()
     }
 
@@ -449,6 +526,7 @@ enum NativeTicket {
             default: break
             }
             self.windows?.receive(event)
+            if event.str("t") == "roster", self.guest === connection { self.enableSharingBack(connection) }
         }
         windows.onError = { [weak self] why in self?.end(why) }
         windows.changed = { [weak self] in self?.updateStatus() }
@@ -475,6 +553,10 @@ enum NativeTicket {
         session = UUID()
         expiry?.invalidate()
         sharing?.stopAll()
+        returnRoom?.stop()
+        returnRoom = nil
+        received.values.forEach { $0.end() }
+        received.removeAll()
         windows?.end()
         guest?.stop()
         room?.stop()

@@ -81,6 +81,9 @@ import AppKit
                 send(["t":"ready","s":remote.info.id])
             }
         #if NATIVE_TEST
+        case "typingStep":
+            guard let copy else { return }
+            Task { @MainActor in await typeInFixture(copy, step:m.str("step")) }
         case "testClose": copy?.window.performClose(nil)
         case "testMinimize": copy?.window.miniaturize(nil)
         case "testClick":

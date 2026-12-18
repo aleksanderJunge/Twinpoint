@@ -4,6 +4,18 @@ import Foundation
 // adapter supplies window-bound element handles, not screen coordinates, to
 // the gesture state machine. A saved handle is rechecked before every edit.
 enum WidgetKind { case button, text, slider, canvas, unavailable }
+
+// A field editor can disappear when its window loses key status. Keep a
+// short-lived caret for value-only controls. The adapter must revalidate the
+// exact value before using it. No text is retained or sent to the guest.
+final class TextCaret {
+    private var anchor: (Data, NSRange)?
+    func clear() { anchor = nil }
+    func remember(_ range:NSRange, digest:Data) { anchor = (digest,range) }
+    func range(for digest:Data) -> NSRange? { anchor?.0 == digest ? anchor?.1 : nil }
+    var active:Bool { anchor != nil }
+}
+
 protocol WindowSurface {
     associatedtype Element
     var bounds: CGRect { get }
@@ -12,8 +24,9 @@ protocol WindowSurface {
     func kind(_ element: Element) -> WidgetKind
     func press(_ element: Element) -> Bool
     func press(_ element: Element, at point: CGPoint) -> Bool
-    func select(_ element: Element, from: CGPoint, to: CGPoint) -> Bool
-    func edit(_ element: Element, input: WindowInput) -> Bool
+    func select(_ element: Element, from: CGPoint, to: CGPoint, caret: TextCaret) -> Bool
+    func edit(_ element: Element, input: WindowInput, caret: TextCaret) -> Bool
+    func permitsHeaderField(_ element:Element, at point:CGPoint) -> Bool
     func adjust(_ element: Element, to point: CGPoint) -> Bool
     func scroll(_ element: Element, at: CGPoint, amount: Int) -> Bool
     func gesture(_ element: Element, points: [CGPoint], clicks: Int) -> Bool
@@ -22,6 +35,7 @@ protocol WindowSurface {
 
 extension WindowSurface {
     var gestureFailure: String? { nil }
+    func permitsHeaderField(_ element:Element, at point:CGPoint) -> Bool { false }
     func press(_ element: Element, at point: CGPoint) -> Bool { press(element) }
 }
 
@@ -34,7 +48,7 @@ final class WindowInteraction<Surface: WindowSurface> {
         let when: TimeInterval
     }
     private var drag = [Int:Drag]()
-    private var fields = [Int:Surface.Element]()
+    private var fields = [Int:(element:Surface.Element,caret:TextCaret)]()
     private var taps = [Int:(TimeInterval,CGPoint)]()
     private let blocked = "Click inside the selected window. Title bars, dialogs and protected controls are unavailable."
     private let unsupported = "This control doesn’t support editing through macOS Accessibility."
@@ -51,7 +65,7 @@ final class WindowInteraction<Surface: WindowSurface> {
         taps.removeAll()
     }
 
-    func selectedField(for id: Int) -> Surface.Element? { fields[id] }
+    func selectedField(for id: Int) -> Surface.Element? { fields[id]?.element }
 
     func apply(_ input: WindowInput, by id: Int, to surface: Surface) -> String? {
         let bounds=surface.bounds
@@ -59,9 +73,9 @@ final class WindowInteraction<Surface: WindowSurface> {
         for actor in Array(drag.keys) {
             if let gesture=drag[actor],now-gesture.when>=12{reset(actor)}
         }
-        func local(_ p: CGPoint) -> CGPoint? {
+        func local(_ p: CGPoint, allowField:Bool = false) -> CGPoint? {
             let q=CGPoint(x:bounds.minX+p.x*bounds.width,y:bounds.minY+p.y*bounds.height)
-            guard bounds.insetBy(dx:5,dy:5).contains(q), q.y >= bounds.minY+36 else {return nil}
+            guard bounds.insetBy(dx:5,dy:5).contains(q), allowField || q.y >= bounds.minY+36 else {return nil}
             return q
         }
         switch input {
@@ -69,9 +83,10 @@ final class WindowInteraction<Surface: WindowSurface> {
         case .down(let p):
             drag[id]=nil
             fields[id]=nil
-            guard let q=local(p) else {return blocked}
+            guard let q=local(p,allowField:true) else {return blocked}
             guard let element=surface.hit(q) else {return "The app didn’t expose a safe control at this point."}
             let kind=surface.kind(element)
+            guard q.y >= bounds.minY+36 || (kind == .text && surface.permitsHeaderField(element,at:q)) else { return blocked }
             guard kind != .unavailable else {return "This control is protected or doesn’t support interaction."}
             if drag.values.contains(where:{surface.same($0.element,element)}) {
                 return "Someone else is dragging this control."
@@ -79,11 +94,12 @@ final class WindowInteraction<Surface: WindowSurface> {
             // Only the most recent click may type in the same field. A second
             // person can keep a separate handle to a different editable field.
             for other in Array(fields.keys) {
-                if let field=fields[other], surface.same(element,field) {fields[other]=nil}
+                if let field=fields[other], surface.same(element,field.element) {fields[other]=nil}
             }
             if kind == .text {
-                guard surface.select(element,from:q,to:q) else {return unsupported}
-                fields[id]=element
+                let caret = TextCaret()
+                guard surface.select(element,from:q,to:q,caret:caret) else {return surface.gestureFailure ?? unsupported}
+                fields[id]=(element,caret)
             }
             if kind == .slider && !surface.adjust(element,to:q) {return unsupported}
             drag[id]=Drag(element:element,kind:kind,start:q,path:[q],when:now)
@@ -93,13 +109,15 @@ final class WindowInteraction<Surface: WindowSurface> {
             let end: Bool
             if case .up = input {end=true} else {end=false}
             if end {drag[id]=nil}
-            guard let q=local(p), now-d.when<12 else{reset(id);return blocked}
+            guard let q=local(p,allowField:d.kind == .text), now-d.when<12 else{reset(id);return blocked}
             let moved=hypot(d.start.x-q.x,d.start.y-q.y)>2
             switch d.kind {
             case .slider:
                 guard surface.adjust(d.element,to:q) else{reset(id);return unsupported}
             case .text:
-                if moved && !surface.select(d.element,from:d.start,to:q){reset(id);return unsupported}
+                guard let field=fields[id], surface.same(field.element,d.element),
+                      q.y >= bounds.minY+36 || surface.permitsHeaderField(d.element,at:q) else { reset(id);return blocked }
+                if moved && !surface.select(d.element,from:d.start,to:q,caret:field.caret){reset(id);return unsupported}
             case .button:
                 if !end {return nil}
                 guard let hit=surface.hit(q),surface.same(d.element,hit),
@@ -134,11 +152,14 @@ final class WindowInteraction<Surface: WindowSurface> {
             }
             return nil
         case .edit, .text:
-            guard let field=fields[id], surface.kind(field) == .text else{
+            guard let field=fields[id], surface.kind(field.element) == .text else{
                 fields[id]=nil
                 return "Click an editable text field first."
             }
-            guard surface.edit(field,input:input) else{fields[id]=nil;return unsupported}
+            guard surface.edit(field.element,input:input,caret:field.caret) else{
+                fields[id]=nil
+                return surface.gestureFailure ?? unsupported
+            }
             return nil
         }
     }

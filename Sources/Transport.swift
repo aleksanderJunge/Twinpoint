@@ -171,6 +171,14 @@ final class Link {
     let connection: NWConnection
     let maxIncoming: Int
     private let maxMessages: Int
+    private let windowMessages: Int
+    // Only the authenticated, admitted native connection can negotiate
+    // incoming images. Its pre-admission limit remains 16 KiB.
+    private var acceptsWindows = false
+    func allowWindowFrames(_ receive:@escaping (Data)->Void) {
+        acceptsWindows = true
+        onImage = receive
+    }
     var onReady: (() -> Void)?
     var onMessage: ((Message) -> Void)?
     var onImage: ((Data) -> Void)?
@@ -194,6 +202,8 @@ final class Link {
         // Six native windows can produce 144 frame receipts per second
         // in addition to the guest's separately bounded actions and motion.
         maxMessages = incoming > 16_384 ? 1800 : (nativeHost ? 400 : 220)
+        // A guest also receives markers relayed from the other four guests.
+        windowMessages = nativeHost ? 720 : 1800
     }
 
     func start() {
@@ -217,7 +227,7 @@ final class Link {
             guard let self, !self.closed else { return }
             guard let data, data.count == 4 else { self.close(); return }
             let size = data.reduce(0) { ($0 << 8) | Int($1) }
-            guard size > 1, size <= self.maxIncoming else { self.close(); return }
+            guard size > 1, size <= (self.acceptsWindows ? 2_400_013 : self.maxIncoming) else { self.close(); return }
             self.readBody(size)
         }
     }
@@ -228,7 +238,7 @@ final class Link {
             let now = Date.timeIntervalSinceReferenceDate
             if now - self.interval >= 1 { self.count = 0; self.interval = now }
             self.count += 1
-            guard self.count <= self.maxMessages,
+            guard self.count <= (self.acceptsWindows ? self.windowMessages : self.maxMessages),
                   let data, data.count == size else { self.close(); return }
             if data.first == 0x84, let image = self.onImage {
                 self.lastRead = now
@@ -236,8 +246,12 @@ final class Link {
                 self.readHeader()
                 return
             }
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? Message,
-                  object["t"] is String else { self.close(); return }
+            // A surface announcement may contain a 128 x 128 RGBA icon.
+            // Reject oversize input/control JSON even on a two-way link.
+            guard !self.acceptsWindows || data.count <= 98_304,
+                  let object = try? JSONSerialization.jsonObject(with: data) as? Message,
+                  let type = object["t"] as? String,
+                  !self.acceptsWindows || size <= 16_384 || type == "surface" else { self.close(); return }
             self.lastRead = now
             self.onMessage?(object)
             self.readHeader()

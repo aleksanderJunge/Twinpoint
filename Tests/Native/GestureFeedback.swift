@@ -8,8 +8,8 @@ private final class FeedbackCanvas: WindowSurface {
     func same(_ a: Int, _ b: Int) -> Bool { a == b }
     func kind(_ element: Int) -> WidgetKind { .canvas }
     func press(_ element: Int) -> Bool { false }
-    func select(_ element: Int, from: CGPoint, to: CGPoint) -> Bool { false }
-    func edit(_ element: Int, input: WindowInput) -> Bool { false }
+    func select(_ element: Int, from: CGPoint, to: CGPoint, caret:TextCaret) -> Bool { false }
+    func edit(_ element: Int, input: WindowInput, caret:TextCaret) -> Bool { false }
     func adjust(_ element: Int, to point: CGPoint) -> Bool { false }
     func scroll(_ element: Int, at: CGPoint, amount: Int) -> Bool { gestureFailure == nil }
     func gesture(_ element: Int, points: [CGPoint], clicks: Int) -> Bool {

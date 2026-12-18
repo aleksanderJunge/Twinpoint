@@ -39,9 +39,15 @@ struct HostAccess: Equatable {
     private weak var target: NSWindow?
     private var previousMotion = false
     private var expected: Int64?
+    private var pendingVerification = true
     private let read: () -> HostAccess
+    private let deliver:(CGEvent) -> Void
 
-    init(read:@escaping () -> HostAccess = HostAccess.current) { self.read = read }
+    init(deliver:@escaping (CGEvent) -> Void = { $0.postToPid(getpid()) },
+         read:@escaping () -> HostAccess = HostAccess.current) {
+        self.read = read
+        self.deliver = deliver
+    }
 
     func refresh() {
         let next = read()
@@ -49,12 +55,25 @@ struct HostAccess: Equatable {
             stop()
             access = next
             result = .idle
+            pendingVerification = true
         }
+    }
+
+    // Settings can return focus before TCC has propagated a grant or the
+    // permissions sheet has become key. Wait for both. Test once per change.
+    func returnedFromSettings() { pendingVerification = true }
+    func verifyWhenReady(in panel:NSWindow?) {
+        refresh()
+        guard pendingVerification, access?.ready == true, result != .checking,
+              let window = panel?.attachedSheet ?? panel, window.isVisible,
+              !window.isMiniaturized, window.isKeyWindow, NSApp.isActive else { return }
+        verify(in:panel)
     }
 
     func request() {
         refresh()
         guard let access, !access.ready else { return }
+        pendingVerification = true
         requested = access
         access.request()
         refresh()
@@ -63,6 +82,7 @@ struct HostAccess: Equatable {
     func verify(in panel:NSWindow?) {
         stop()
         refresh()
+        pendingVerification = false
         guard let access, access.accessibility else { result = .needsControl; return }
         guard access.pointer else { result = .needsPointer; return }
         guard WindowPointer.supported else { result = .unsupported; return }
@@ -86,7 +106,7 @@ struct HostAccess: Equatable {
         beginReceipt(in:window,token:token)
         // No clicks, cursor warps or global event taps. The destination
         // is always this process, never a shared app or a peer-supplied ID.
-        if expected == token && read().ready { motion.postToPid(getpid()) }
+        if expected == token && read().ready { deliver(motion) }
         else { finish(received:false) }
     }
 

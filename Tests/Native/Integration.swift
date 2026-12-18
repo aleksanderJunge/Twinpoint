@@ -19,7 +19,7 @@ func require(_ passed: Bool, _ detail: String) {
     try? await Task.sleep(nanoseconds:milliseconds*1_000_000)
 }
 
-@MainActor private func own(_ window: NSWindow) async throws -> SCWindow {
+@MainActor func own(_ window: NSWindow) async throws -> SCWindow {
     let content = try await SCShareableContent.currentProcess
     let match = content.windows.first { $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == getpid() }
     guard let match else { throw CocoaError(.fileNoSuchFile) }
@@ -30,8 +30,8 @@ func require(_ passed: Bool, _ detail: String) {
     await settle(360)
     let selection = try await own(window)
     let config = SCStreamConfiguration()
-    config.width = Int(selection.frame.width*2)
-    config.height = Int(selection.frame.height*2)
+    config.width = Int(selection.frame.width*window.backingScaleFactor)
+    config.height = Int(selection.frame.height*window.backingScaleFactor)
     config.showsCursor = false
     config.ignoreShadowsSingleWindow = true
     config.includeChildWindows = false
@@ -40,7 +40,7 @@ func require(_ passed: Bool, _ detail: String) {
     try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:filename+".png"))
 }
 
-@MainActor private func mouse(_ window: RemoteWindow, _ kind:NSEvent.EventType, _ point:CGPoint) {
+@MainActor func mouse(_ window: RemoteWindow, _ kind:NSEvent.EventType, _ point:CGPoint) {
     let p = window.view.convert(window.view.location(point),to:nil)
     let e = NSEvent.mouseEvent(with:kind,location:p,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
                                windowNumber:window.window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:0.5)!
@@ -52,7 +52,7 @@ func require(_ passed: Bool, _ detail: String) {
     }
 }
 
-@MainActor private func click(_ win: RemoteWindow, _ p: CGPoint) {
+@MainActor func click(_ win: RemoteWindow, _ p: CGPoint) {
     mouse(win,.leftMouseDown,p)
     mouse(win,.leftMouseUp,p)
 }
@@ -68,6 +68,7 @@ func require(_ passed: Bool, _ detail: String) {
     await viewerChecks()
     await hitChecks()
     try await peopleChecks()
+    try await receiptChecks()
     host.name = "Alex"
     require(!HostAccess(accessibility:false,pointer:true).ready &&
             !HostAccess(accessibility:true,pointer:false).ready &&
@@ -108,8 +109,8 @@ func require(_ passed: Bool, _ detail: String) {
     var calls = [Int:Int]()
     hub.onInput = { s,id,action in
         calls[s,default:0] += 1
-        guard let f = fixtures[s] else { return "No fixture" }
-        return f.controller.apply(action,by:id,to:f)
+        guard let f = fixtures[s] else { return InputResult("No fixture") }
+        return InputResult(f.controller.apply(action,by:id,to:f))
     }
     let guest = NativeApp()
     guest.name = "Sam"
@@ -157,12 +158,22 @@ func require(_ passed: Bool, _ detail: String) {
     require(abs(norm.x-testPoint.x) < 0.00001 && abs(norm.y-testPoint.y) < 0.00001,"Guest resize and header mapping")
     require(winA.view.normalized(CGPoint(x:-10,y:-10)) == nil,"Letterbox rejection")
     let toggle = CGPoint(x:0.61,y:0.48)
+    // Track delivery at the instant the real overlay changes. The live
+    // mouse can enter, exit or refresh another copy between timer polls.
+    let pointHandler=hub.onPoint
+    var sawA=false, sawB=false
+    hub.onPoint = { s,member,p in
+        pointHandler(s,member,p)
+        guard member.id == user, let p else { return }
+        if s == one && hypot(p.x-toggle.x,p.y-toggle.y)<0.0001 && share.hasMarker(one) { sawA=true }
+        if s == two && p == testPoint && !share.hasMarker(one) && share.hasMarker(two) { sawB=true }
+    }
     click(winA,toggle)
-    await settle()
+    await waitFor("Guest click sends its exact marker to document A") { sawA }
     require(calls.isEmpty && first.toggle.state == .off,"View-only clicks cannot edit")
-    await waitFor("Guest marker arrives in document A") { share.hasMarker(one) }
     winB.pointer(testPoint)
-    await waitFor("Guest marker follows to document B") { !share.hasMarker(one) && share.hasMarker(two) }
+    await waitFor("Guest marker follows to document B") { sawB }
+    hub.onPoint = pointHandler
     hub.setAccess(user,allowed:true)
     await waitFor("Host grants interaction for the session") { winA.interactive && winB.interactive }
     mouse(winA,.leftMouseDown,toggle)
@@ -182,6 +193,7 @@ func require(_ passed: Bool, _ detail: String) {
     winB.action("key",["k":"All"])
     winB.action("paste",["text":"North light"])
     await waitFor("Text paste with no host clipboard") { second.title.stringValue == "North light" }
+    try await returningWindow(host:host, guest:guest, visitor:user, existing:winA)
     winB.action("down",["x":0.17,"y":0.48])
     winB.action("drag",["x":0.36,"y":0.48])
     winB.action("up",["x":0.38,"y":0.48])
@@ -275,11 +287,86 @@ func require(_ passed: Bool, _ detail: String) {
     require(host.room == nil && host.windows == nil && host.sharing == nil,"No session state after leave")
 }
 
+@MainActor private func returningWindow(host: NativeApp, guest: NativeApp, visitor:Int, existing: RemoteWindow) async throws {
+    guard let owner=guest.returnRoom, let publisher=guest.hub, let share=guest.sharing,
+          let incoming=host.received[visitor] else { require(false,"Duplex capability negotiated"); return }
+    require(guest.canAddWindow && owner.members[0]?.name == "Sam" && owner.members[1]?.name == "Alex" &&
+            incoming.members[0]?.name == "Sam" && incoming.members[1]?.name == "Alex",
+            "A guest can share privately with the inviter over the original connection")
+    let fixture=WindowFixture()
+    defer { fixture.window.close() }
+    fixture.window.title="Guest document"
+    await settle()
+    let window = try await own(fixture.window)
+    guard let id = share.captureForTest(window) else { require(false,"Guest shares a real test document"); return }
+    let reset = publisher.onReset
+    publisher.onReset = { s,who in reset(s,who); fixture.controller.reset(who) }
+    publisher.onInput = { surface,who,input in
+        guard surface == id else { return InputResult("Wrong return surface") }
+        return InputResult(fixture.controller.apply(input,by:who,to:fixture))
+    }
+    await waitFor("Direct QUIC and TLS carry both window streams simultaneously") {
+        (incoming.windows[id]?.frameID ?? 0) > 0 && existing.frameID > 0
+    }
+    let mirror = incoming.windows[id]!
+    require(id == existing.info.id && !mirror.interactive && existing.interactive && guest.incomingCount == 2 &&
+            guest.sendingCount == 1 && host.incomingCount == 1 && host.sendingCount == 2,
+            "Same numeric IDs on opposite ends keep independent identities and grants")
+    try await snapshot(guest.panel!,"sharing-back")
+    let field=CGPoint(x:0.24,y:0.36)
+    let pointer=publisher.onPoint
+    var received=false
+    publisher.onPoint = { surface,person,p in
+        pointer(surface,person,p)
+        if surface == id && person.id == 1, let p,
+           hypot(p.x-field.x,p.y-field.y)<0.0001 && share.hasMarker(id) { received=true }
+    }
+    click(mirror,field)
+    await waitFor("The inviter's cursor reaches the guest-owned document even in view-only mode") { received }
+    publisher.onPoint=pointer
+    require(fixture.edits == 0 && !publisher.controls(1),"Inviters receive no implicit control")
+    publisher.setAccess(1,allowed:true)
+    await waitFor("Window owner can independently grant control back") { mirror.interactive }
+    NSApp.activate(ignoringOtherApps:true)
+    mirror.present()
+    await waitFor("The return viewer is ready for AppKit text input") {
+        mirror.window.isKeyWindow && mirror.window.firstResponder === mirror.view
+    }
+    click(mirror,field)
+    mirror.view.selectAll(nil)
+    for (c,key) in [("a",0),("b",11),("c",8)] {
+        let e = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+            windowNumber:mirror.window.windowNumber,context:nil,characters:c,charactersIgnoringModifiers:c,
+            isARepeat:false,keyCode:UInt16(key))!
+        mirror.window.sendEvent(e)
+    }
+    await waitFor("AppKit key events travel through the return connection into the guest's document") {
+        fixture.title.stringValue == "abc"
+    }
+    let empty = NSRange(location:NSNotFound,length:0)
+    mirror.view.setMarkedText("zy",selectedRange:NSRange(location:2,length:0),replacementRange:empty)
+    mirror.view.insertText("é 🌊",replacementRange:empty)
+    await waitFor("Only committed input-method text arrives") { fixture.title.stringValue == "abcé 🌊" }
+    publisher.setAccess(1,allowed:false)
+    await waitFor("Revoking return control leaves the other grant intact") { !mirror.interactive && existing.interactive }
+    publisher.setAccess(1,allowed:true)
+    share.stop(id)
+    await waitFor("Stop sharing back removes only the return picture and clears its grant") {
+        incoming.entries.isEmpty && !publisher.controls(1) && existing.interactive && guest.incomingCount == 2
+    }
+}
+
 func runNativeTests(_ app: NativeApp) {
     Task { @MainActor in
         do {
-            try await runWindows(app)
+            #if TYPING_TEST
+            try await crossProcessTyping()
+            print("PASS — cross-process typing verified")
+            #else
+            try await ownedWindowTyping()
+            if !CommandLine.arguments.contains("--only-typing") { try await runWindows(app) }
             print("PASS — \(checks) native window checks")
+            #endif
             exit(0)
         } catch {
             print("Integration error",error)

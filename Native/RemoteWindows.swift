@@ -28,6 +28,8 @@ final class RemoteWindows {
     var showSession: () -> Void = {}
     var initialOffset = 0
     var focusFirst = true
+    var otherSlots: () -> Set<Int> = { [] }
+    var acceptsAdditionalWindow: () -> Bool = { true }
     var send: (Message) -> Void
     func present(_ id:Int) {
         if let copy = copies[id] { copy.present(); return }
@@ -38,6 +40,7 @@ final class RemoteWindows {
     }
     private(set) var members = [Int:Member]()
     private var me = -1
+    var viewerID:Int { me }
     private var grant = 0
     private var allowed = false
     private var highest = 0
@@ -59,7 +62,7 @@ final class RemoteWindows {
         self.timer = timer
     }
 
-    private func fail() { onError("The host sent an invalid window update. Reconnect with a new invitation.") }
+    private func fail() { onError("Received an invalid window update. Reconnect with a new invitation.") }
 
     func receive(_ m: Message) {
         let id = m.num("s")
@@ -99,12 +102,18 @@ final class RemoteWindows {
             } else {
                 guard entries.count < Surface.limit, id > highest else { fail(); return }
                 highest = id
-                if separate, let slot = (1...Surface.limit).first(where:{ slot in !copies.values.contains { $0.slot == slot } }) {
+                guard acceptsAdditionalWindow() else {
+                    send(["t":"hidden","s":s.id,"v":s.version])
+                    onError("All six shared window slots are in use. Ask a participant to stop sharing a window.")
+                    return
+                }
+                let busy = otherSlots().union(copies.values.map(\.slot))
+                if separate, let slot = (1...Surface.limit).first(where:{ !busy.contains($0) }) {
                     let copy = DockCopy(s,slot:slot,me:me,members:members,allowed:allowed,grant:grant)
                     copy.send = { [weak self] data in self?.send(data) }
                     copy.changed = { [weak self] in self?.changed() }
                     copy.showSession = { [weak self] in self?.showSession() }
-                    if copy.start(focus:entries.isEmpty) {
+                    if copy.start(focus:focusFirst && entries.isEmpty) {
                         copies[id] = copy
                         changed()
                         return
@@ -179,7 +188,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
     private var generation = 0
     private var decoding = false
     private var ended = false
-    private var originalHeader = false
+    private var originalHeader = true
     var send: (Message) -> Void = { _ in }
     var changed: () -> Void = {}
     var onClose: () -> Void = {}
@@ -216,8 +225,8 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
         window.makeFirstResponder(view)
     }
 
-    // The local frame owns its traffic lights and title. The full captured
-    // header can be revealed for apps with a custom tab strip at the top.
+    // Show the entire image by default. Many apps have a search field
+    // inside their header. The context menu can still hide that strip.
     private func layoutImage() {
         view.sourceSize = info.size
         view.crop = originalHeader || info.size.height < 180 ? 0 : 28
@@ -313,7 +322,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
         guard interactive, frameID > 0, !hidden else {
             if !hidden && (op == "down" || op == "wheel") {
                 if !info.interactive { view.notice("View only. Twinpoint restricts interaction with this app.") }
-                else if !interactive { view.notice("View only. The host can enable interaction in the menu bar.") }
+                else if !interactive { view.notice("View only. \(host) can allow interaction in Twinpoint.") }
                 else { view.notice("Wait for the first picture before trying again.") }
             }
             return

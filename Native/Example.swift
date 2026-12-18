@@ -79,7 +79,7 @@ final class ExampleDocument: WindowLab, WindowSurface {
         cursor.isHidden = false
     }
     func reset(_ id: Int) { controller.reset(id); cursor.isHidden = true }
-    func select(_ v: NSView, from: CGPoint, to: CGPoint) -> Bool {
+    func select(_ v: NSView, from: CGPoint, to: CGPoint, caret:TextCaret) -> Bool {
         guard let field = v as? NSTextField, field.stringValue.utf16.count <= 256 else { return false }
         let a = index(from.x,field), b = index(to.x,field)
         update(field,NSRange(location:min(a,b),length:abs(a-b)))
@@ -90,7 +90,7 @@ final class ExampleDocument: WindowLab, WindowSurface {
               let sel = selections[ObjectIdentifier(field)], NSMaxRange(sel) <= field.stringValue.utf16.count else { return nil }
         return (field.stringValue as NSString).substring(with:sel)
     }
-    func edit(_ v: NSView, input: WindowInput) -> Bool {
+    func edit(_ v: NSView, input: WindowInput, caret:TextCaret) -> Bool {
         guard let field = v as? NSTextField, let sel = selections[ObjectIdentifier(field)],
               let plan = TextChange.plan(input,selected:sel,in:field.stringValue,multiline:false) else { return false }
         if let str = plan.insert {

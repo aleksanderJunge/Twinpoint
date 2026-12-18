@@ -30,12 +30,12 @@ final class WindowFixture: WindowLab, WindowSurface {
         guard e===toggle else{return false}
         toggle.performClick(nil);return true
     }
-    func select(_ e:NSView,from:CGPoint,to:CGPoint)->Bool{
+    func select(_ e:NSView,from:CGPoint,to:CGPoint,caret:TextCaret)->Bool{
         guard let f=e as? NSTextField else{return false}
         ranges[ObjectIdentifier(f)]=NSRange(location:f.stringValue.utf16.count,length:0)
         return true
     }
-    func edit(_ e:NSView,input:WindowInput)->Bool{
+    func edit(_ e:NSView,input:WindowInput,caret:TextCaret)->Bool{
         guard let f=e as? NSTextField,let sel=ranges[ObjectIdentifier(f)],
               let change=TextChange.plan(input,selected:sel,in:f.stringValue,multiline:false) else{return false}
         if let value=change.insert{

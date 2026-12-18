@@ -1,58 +1,61 @@
-Twinpoint 0.4.3     •     Mac to Mac
+Twinpoint 0.5.0     •     Mac to Mac
 Apple silicon or Intel, macOS 15.2 or later
 
-Open Twinpoint.app. Closing the panel leaves your session running.
-Use the Dock, the pointer menu → Show Twinpoint, or ⌘0 to reopen it.
+Unzip Twinpoint-Mac.zip. Put Twinpoint.app in a writable Applications
+folder and open it. Closing the panel leaves your session running.
+Use the Dock, the pointer menu → Show Twinpoint or ⌘0 to reopen it.
 
 First launch
-    For interactive hosting, request Host control. Return to Twinpoint
-    and use Verify Access. Request pointer access if needed.
-    Permissions verified means the test movement reached Twinpoint.
-    You can also choose Check Host Permissions during a session.
-    For the same Wi-Fi or Ethernet, request Local Network access.
-    Joining or trying the examples? You can skip host permissions.
-    Choose Continue. Reopen Permissions from the menu before a session.
+    To let someone control your windows, request Window control.
+    Return from System Settings. Twinpoint checks access automatically.
+    A verified result means the test movement reached Twinpoint.
+    Joining to view someone else's windows needs no control permission.
+    Request Local Network only for the same Wi-Fi or Ethernet.
+    macOS asks you to select each window when you share.
+    Choose Continue. Revisit Sharing Permissions in the menu anytime.
 
 Try it alone
     Choose Try on this Mac → Open Examples.
     Edit a field or drag the circle in a copy. Watch its original change.
     Close a copy and reopen it from the pointer menu.
-    Choose End Session when you finish.
+    The separate Examples/Window Lab.app provides disposable documents
+    for testing control of another app. Press ⌘N to add a document.
 
 Try it together
-    Use Twinpoint 0.4 on both Macs. Choose Share → Create Invite.
-    Copy the invite and send it privately to your guest. On the same
-    Wi-Fi, choose the Local connection before creating the invite.
-    Your guest chooses Join. If they see Copy Reply, send that reply
-    back to the host to paste into Guest reply and choose Connect.
-    Compare the six digits before admitting the guest.
-    Choose a window in the macOS picker. Add more from the pointer menu.
+    Install 0.5.0 on both Macs and create a fresh invite.
+    Choose Share → Create Invite. For the same Wi-Fi, select Local.
+    Send the invite privately. Your guest chooses Join. If they see
+    Copy Reply, have them send it back for you to paste in Guest reply.
+    Choose Connect. Compare the six digits before admitting the guest.
+    Select a window in the macOS picker. Add more from the pointer menu.
+
+Share back
+    As a guest, press Share Window in Twinpoint. Only your inviter sees
+    that window. Choose Allow Interaction to give them control too.
+    Stop Sharing closes your outgoing copies and keeps the
+    session connected. Everyone keeps control of their own windows.
 
 Interaction
-    View Only lets your guest point. Allow Interaction also lets them
-    change data in supported controls in windows you share this session.
-    Only trust people you know. Use the menu to revoke or end sharing.
-    Try supported controls with the original behind another app.
-    For pointer gestures, keep the area clear. Some apps need focus.
+    View Only lets the other person point. Allow Interaction also lets
+    them change data, copy selected text and use supported controls in
+    windows you share with them. Only grant access to people you trust.
+    Use the pointer menu to change access or stop sharing.
+    Click a field before typing. Keep the copy active on your Mac.
+    Supported controls can work behind other apps on the owner's Mac.
+    Keep the whole path of a drag visible. Some apps still need focus.
 
-Guest Dock
-    Each open copy in a two-Mac session gets a Dock icon with the
-    Twinpoint mark. Right-click for the document title. Use ⌘0 to
-    show Twinpoint. Close a copy with ⌘W and use the pointer menu
-    to reopen it. The one-Mac examples use a single Dock icon.
-
-Test document
-    The separate Examples/Window Lab.app is a safe first document to try.
-    Press ⌘N there to make a second example window.
+Dock icons
+    Each remote window has a Dock icon with a small Twinpoint badge.
+    Close a copy with ⌘W. Reopen it from the Twinpoint pointer menu.
 
 Updates
-    The menu bar shows an arrow when a newer stable version is available.
-    Use Check for Updates or turn off daily GitHub checks in that menu.
-    Install an update between sessions. For app icons and improved
-    background control, update both Macs and create a new invite.
+    New signed versions download automatically. Twinpoint checks the
+    signature and installs when you quit with ⌘Q. Closing the panel
+    leaves it running. Turn off Install Updates on Quit in the menu
+    to disable automatic checks and downloads for future releases.
 
 Read Guide.md for permissions, limits, troubleshooting and privacy.
-This is an ad-hoc signed prototype without Apple notarization. macOS
-may block a download. Source and checksums are on the release page.
+This prototype is ad-hoc signed without Apple notarization. macOS may
+block downloads or require you to re-approve control after an update.
 
-https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.4.3
+https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.0

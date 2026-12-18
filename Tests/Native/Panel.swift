@@ -17,7 +17,7 @@ import AppKit
     require(!main.isVisible && host.active,"A session refresh respects a manually closed panel")
     host.menuNeedsUpdate(menu)
     let index = menu.indexOfItem(withTitle:"Show Twinpoint")
-    require(index >= 0 && menu.item(withTitle:"Check Host Permissions…") != nil,
+    require(index >= 0 && menu.item(withTitle:"Check Sharing Permissions…") != nil,
             "The host can always reopen Twinpoint or verify access")
     menu.performActionForItem(at:index)
     require(main.isVisible && host.panel === main && host.step == .connected,
