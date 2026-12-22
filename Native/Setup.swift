@@ -17,7 +17,7 @@ struct Setup: View {
 
     private var headline: String {
         switch app.step {
-        case .permissions: return "Set up Twinpoint"
+        case .permissions: return "Sharing permissions"
         case .start: return "Twinpoint"
         case .invite: return "Invite someone"
         case .joining: return app.code.isEmpty ? "Connecting" : "Check the code"
@@ -46,7 +46,16 @@ struct Setup: View {
             case .invite: invitation
             case .joining: joining
             case .approval: approval
-            case .connected: connected
+            case .connected:
+                connected
+                if !app.demo && (app.incomingCount>0 || app.sendingCount>0) {
+                    if let hint=app.controlHints.first {
+                        Label(hint.advice,systemImage:"info.circle")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
+                    Button("Interaction Report…") { app.showDiagnostics() }
+                        .buttonStyle(.link).controlSize(.regular)
+                }
             }
             if !app.message.isEmpty {
                 Label(app.message,systemImage:app.problem ? "exclamationmark.circle" : "checkmark.circle")
@@ -57,12 +66,23 @@ struct Setup: View {
         .padding(.horizontal,24).padding(.top,12).padding(.bottom,22)
         .frame(width:412).fixedSize(horizontal:true,vertical:true)
         .controlSize(.large)
+        .sheet(isPresented:$app.inspectingInput) { InteractionReport(app:app) }
         .sheet(isPresented:$app.checkingAccess) {
             VStack(alignment:.leading,spacing:16) {
-                Text("Check sharing permissions").font(.title2.bold())
+                Text(app.waitingForControl ? "Allow window control" : "Sharing permissions").font(.title2.bold())
                 PermissionSetup(app:app, inSession:true)
             }
             .padding(24).frame(width:424).fixedSize(horizontal:true,vertical:true)
+        }
+        .task {
+            while !Task.isCancelled {
+                app.permissionTick()
+                let waiting=app.checkingAccess || app.step == .permissions || app.verification.access?.ready != true
+                try? await Task.sleep(for:.milliseconds(waiting ? 400:1500))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            app.permissionTick()
         }
         .onChange(of:app.joinMode) { _,joining in
             if app.step == .start { app.report("") }
@@ -72,7 +92,7 @@ struct Setup: View {
 
     private var subtitle: String {
         switch app.step {
-        case .permissions: return "Choose the access you need on this Mac. You can revisit Permissions in the menu bar."
+        case .permissions: return "Viewing a shared window needs no control permission."
         case .start: return app.joinMode ? "Open someone’s windows on this Mac." : "Share selected windows. Keep working as usual."
         case .invite: return app.online ? "Send a single-use invite privately. It lasts five minutes." : "Send a private invitation to someone on this network."
         case .joining:
@@ -121,6 +141,10 @@ struct Setup: View {
                     "For Macs on the same network. No public address lookup.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
+        }
+        if !app.joinMode {
+            ControlStatus(check:app.verification,previouslyEnabled:app.previouslyEnabled)
+                .padding(12).background(.quaternary,in:RoundedRectangle(cornerRadius:10))
         }
         HStack {
             if !app.joinMode {

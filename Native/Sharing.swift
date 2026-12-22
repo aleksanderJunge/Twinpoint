@@ -60,10 +60,10 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
             switch self.resolve(source) {
             case .failure(let reason):
                 source.interaction.reset(who)
-                return InputResult(reason.message)
+                return InputResult(reason.message,issue:reason == .accessibility ? .permission:.window)
             case .success(let window):
                 let problem=source.interaction.apply(input,by:who,to:window)
-                return InputResult(problem,receipt:window.takeReceipt())
+                return InputResult(problem,receipt:window.takeReceipt(),effect:window.effect)
             }
         }
         hub.onCopy = { [weak self] s, who in
@@ -82,12 +82,20 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         return MacWindow.resolve(target:source.target,overlay:source.marker.number,markers:markers)
     }
 
+    func prepareControls() {
+        guard !paused, let room, room.running,
+              room.members.keys.contains(where: { hub.controls($0) }) else { return }
+        for source in sources.values where !source.target.setup.attempted {
+            MacWindow.prepare(source.target)
+        }
+    }
+
     func choose() {
         guard room?.running == true, !picking, !buildingExamples, examples.isEmpty else { return }
         guard sources.count < Surface.limit else { notify("Stop sharing a window before adding another."); return }
         var options = SCContentSharingPickerConfiguration()
         options.allowedPickerModes = [.singleWindow]
-        options.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "local.twinpoint.windows"] + DockCopy.bundleIDs
+        options.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "local.twinpoint.windows"] + DockCopy.bundleIDs + [ControlTest.bundleID]
         options.excludedWindowIDs = sources.values.map { Int($0.target.id) }
         options.allowsChangingSelectedContent = false
         picker.defaultConfiguration = options
@@ -126,7 +134,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
             guard filter.style == .window, filter.includedWindows.count == 1,
                   let window = filter.includedWindows.first,
                   let app = window.owningApplication, app.processID != getpid(), window.windowLayer == 0,
-                  !DockCopy.bundleIDs.contains(app.bundleIdentifier),
+                  !DockCopy.bundleIDs.contains(app.bundleIdentifier), app.bundleIdentifier != ControlTest.bundleID,
                   !self.sources.values.contains(where: { $0.target.id == window.windowID }) else {
                 self.finish(false)
                 self.notify("Choose a different, ordinary application window.")
@@ -224,7 +232,8 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         if target.pid == getpid() { supported = true }
         #endif
         let icon = NSRunningApplication(processIdentifier:app.processID).flatMap { DockArtwork.encode($0.icon) }
-        guard let id = hub.register(title:title,size:target.bounds.size,interactive:supported,icon:icon) else {
+        let hint = ControlHint.classify(target.bundle,interactive:supported,electron:target.electron)
+        guard let id = hub.register(title:title,size:target.bounds.size,interactive:supported,icon:icon,hint:hint) else {
             notify("The selected window is too small or unavailable.")
             return false
         }
@@ -240,6 +249,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         }
         source.start(filter)
         guard sources[id] != nil else { return false }
+        prepareControls()
         if timer == nil {
             let timer = Timer(timeInterval:1.0/30, repeats:true) { [weak self] _ in self?.track() }
             RunLoop.main.add(timer,forMode:.common)

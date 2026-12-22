@@ -1,5 +1,32 @@
 import Foundation
 
+// The viewer only receives a category. Never send an executable path,
+// bundle identifier or app-provided error text in the diagnostics.
+enum ControlHint:String,CaseIterable {
+    case preview, web, restricted
+
+    static func classify(_ bundle:String,interactive:Bool,electron:Bool) -> ControlHint? {
+        guard interactive else { return .restricted }
+        switch bundle.lowercased() {
+        case "com.apple.preview": return .preview
+        case "org.whispersystems.signal-desktop", "com.spotify.client", "com.apple.safari",
+             "com.google.chrome", "com.microsoft.edgemac", "org.mozilla.firefox": return .web
+        default: return electron ? .web : nil
+        }
+    }
+
+    var advice:String {
+        switch self {
+        case .preview:
+            return "In Preview, use Text Selection on a PDF with selectable text. Keep the page uncovered. Type in search or an editable form field."
+        case .web:
+            return "Web and chat apps can limit editing. Try a search field first. If the message editor ignores input, ask the owner to click it once."
+        case .restricted:
+            return "Some apps are view only. The owner can share a different window to allow interaction."
+        }
+    }
+}
+
 // v4 exposes only session-scoped integers. A guest never picks a Mac window
 // number, process, window title, accessibility attribute, or system event.
 struct Surface: Equatable {
@@ -10,12 +37,14 @@ struct Surface: Equatable {
     let size: CGSize
     let interactive: Bool
     var icon: String? = nil
+    var hint:ControlHint? = nil
     var aspect: CGFloat { size.width / size.height }
 
     var packet: Message {
         var result: Message = ["t":"surface", "s":id, "v":version, "title":title, "width":Int(size.width),
                                "height":Int(size.height), "interactive":interactive]
         if let icon { result["icon"] = icon }
+        if let hint { result["hint"] = hint.rawValue }
         return result
     }
 
@@ -26,7 +55,8 @@ struct Surface: Equatable {
         guard (1...Int(UInt32.max)).contains(id), (1...Int(UInt32.max)).contains(version),
               (32...32768).contains(w), (32...32768).contains(h), !title.isEmpty else { return nil }
         return Surface(id:id, version:version, title:title, size:CGSize(width:w,height:h),
-                       interactive:m.flag("interactive"),icon:DockArtwork.valid(m["icon"] as? String))
+                       interactive:m.flag("interactive"),icon:DockArtwork.valid(m["icon"] as? String),
+                       hint:ControlHint(rawValue:m.str("hint")))
     }
 }
 
@@ -136,6 +166,53 @@ final class WindowFeed {
     }
 }
 
+// Keep an actionable reason after the transient notice fades. Reports
+// must never copy an arbitrary peer message into the local clipboard.
+enum InputIssue:String {
+    case permission, window, picture, focus, selection, edit, control, pending
+
+    var summary:String {
+        switch self {
+        case .permission: return "Owner needs to check Permissions"
+        case .window: return "Owner needs to check the selected window or dismiss a dialog"
+        case .picture: return "Waiting for the picture to catch up"
+        case .focus: return "Click the intended field in the active copy"
+        case .selection: return "No supported text selection"
+        case .edit: return "The field declined an edit"
+        case .control: return "The control declined the action"
+        case .pending: return "The app didn’t confirm a change in time"
+        }
+    }
+}
+
+struct InteractionTotals {
+    private(set) var clicks=0, drags=0, text=0, wheels=0
+    private(set) var effects=[InputEffect:Int]()
+    private(set) var warnings=0
+    private(set) var lastIssue:InputIssue?
+    mutating func observe(_ op:String) {
+        switch op {
+        case "down": clicks += 1
+        case "drag": drags += 1
+        case "key","paste": text += 1
+        case "wheel": wheels += 1
+        default: break
+        }
+    }
+    mutating func record(_ effect:InputEffect) { effects[effect,default:0] += 1 }
+    mutating func warning(_ code:String) {
+        warnings += 1
+        lastIssue=InputIssue(rawValue:code)
+    }
+    var summary:[String] {
+        let names=["Clicks \(clicks)", "Drag samples \(drags)", "Text commands \(text)", "Scrolls \(wheels)"]
+        return [names.joined(separator:" · ")] + InputEffect.allCases.compactMap { effect in
+            guard let count=effects[effect] else { return nil }
+            return "\(effect.label)  \(count)"
+        }
+    }
+}
+
 // Host-only, per-connection diagnostics. Never retain a point, key, field
 // value, window title or app-provided error message in the counters.
 struct GuestStatus {
@@ -152,6 +229,7 @@ struct GuestStatus {
         case invalid = "Unsupported input"
         case declined = "Window owner declined input"
     }
+    fileprivate(set) var totals=InteractionTotals()
     fileprivate(set) var pointers = 0
     fileprivate(set) var actions = 0
     fileprivate(set) var accepted = 0
@@ -163,7 +241,11 @@ struct GuestStatus {
 struct InputResult {
     let problem:String?
     let receipt:EditReceipt?
-    init(_ problem:String? = nil, receipt:EditReceipt? = nil) {
+    let effect:InputEffect?
+    let issue:InputIssue?
+    init(_ problem:String? = nil, receipt:EditReceipt? = nil, effect:InputEffect? = nil, issue:InputIssue? = nil) {
+        self.issue=issue
+        self.effect = problem == nil ? effect : nil
         self.problem = problem
         self.receipt = problem == nil ? receipt : nil
     }
@@ -177,7 +259,10 @@ private final class Listener {
     var actions = 0
     var motions = 0
     var status = GuestStatus()
+    var wantsResults = false
+    var blockedSurface:Int?
     var lastWarning = -100.0
+    var issue:InputIssue?
     var pointer: Int?
     var focus: Int?
     var waiting:EditReceipt?
@@ -186,6 +271,7 @@ private final class Listener {
         waiting = nil
         buffered.removeAll()
         focus = nil
+        blockedSurface = nil
     }
     init(_ feed: WindowFeed) { self.feed = feed }
 }
@@ -310,6 +396,8 @@ final class WindowHub {
     func setAccess(_ id: Int, allowed: Bool) {
         guard let listener = peers[id] else { return }
         listener.allowed = allowed
+        listener.lastWarning = -100
+        listener.issue = nil
         listener.grant += 1
         listener.cancelInput()
         for s in surfaces.keys { onReset(s,id) }
@@ -328,13 +416,13 @@ final class WindowHub {
         }
     }
 
-    func register(title: String, size: CGSize, interactive: Bool, icon:String? = nil) -> Int? {
+    func register(title: String, size: CGSize, interactive: Bool, icon:String? = nil, hint:ControlHint? = nil) -> Int? {
         guard surfaces.count < Surface.limit, size.width.isFinite, size.height.isFinite,
               (32...32768).contains(size.width), (32...32768).contains(size.height) else { return nil }
         nextID += 1
         let label = clean(title, limit:100)
         let value = Surface(id:nextID, version:1, title:label.isEmpty ? "Window \(nextID)" : label,
-                            size:size, interactive:interactive,icon:DockArtwork.valid(icon))
+                            size:size, interactive:interactive,icon:DockArtwork.valid(icon),hint:hint)
         surfaces[nextID] = value
         broadcast(value.packet)
         onChange()
@@ -344,7 +432,7 @@ final class WindowHub {
     func resize(_ id: Int, to size: CGSize) {
         guard let old = surfaces[id], size != old.size, (32...32768).contains(size.width),
               (32...32768).contains(size.height) else { return }
-        let value = Surface(id:id, version:old.version+1, title:old.title, size:size, interactive:old.interactive,icon:old.icon)
+        let value = Surface(id:id, version:old.version+1, title:old.title, size:size, interactive:old.interactive,icon:old.icon,hint:old.hint)
         resetSurface(id, closing:false)
         surfaces[id] = value
         broadcast(value.packet)
@@ -402,7 +490,7 @@ final class WindowHub {
         guard let peer = peers[who], let member = room?.members[who] else { return }
         let op = m.str("op")
         let action = t == "action" && op != "reset"
-        if action { peer.status.actions += 1 }
+        if action { peer.status.actions += 1; peer.status.totals.observe(op) }
         func reject(_ reason: GuestStatus.Rejection, explanation: String? = nil) {
             if action {
                 peer.status.rejection = reason
@@ -411,6 +499,7 @@ final class WindowHub {
         }
         guard let surface = surfaces[id], m.num("v") == surface.version else { reject(.changed); return }
         if t == "seen" {
+            if m.flag("results") { peer.wantsResults=true }
             peer.feed.acknowledge(id, m.num("n"))
             return
         }
@@ -450,10 +539,8 @@ final class WindowHub {
         guard peer.allowed else { reject(.access); return }
         guard surface.interactive else { reject(.unsupported); return }
         guard m.num("grant") == peer.grant else { reject(.grant); return }
-        func feedback(_ text: String) {
-            guard now-peer.lastWarning > 1.1 else { return }
-            peer.lastWarning = now
-            send(["t":"feedback","s":id,"v":surface.version,"message":text],to:who)
+        func feedback(_ text:String, _ issue:InputIssue) {
+            sendWarning(text,issue,surface,who,peer)
         }
         if op == "reset" {
             onReset(id,who)
@@ -471,18 +558,24 @@ final class WindowHub {
             reject(.stale)
             if peer.focus == id { peer.cancelInput() }
             onReset(id,who)
-            feedback("The window changed. Try again when the picture updates.")
+            feedback("The window changed. Try again when the picture updates.",.picture)
             return
         }
         if op == "down" {
+            peer.blockedSurface=nil
             if let old = peer.focus, old != id || peer.waiting != nil {
                 peer.cancelInput()
                 onReset(old,who)
             }
             peer.focus = id
+        } else if op != "wheel" && peer.blockedSurface == id {
+            // Do not count the up after a rejected down as a successful click.
+            // Preserve the actual cause instead of replacing it with “click first”.
+            if let reason=peer.status.lastRejection { feedback(reason,peer.issue ?? .control) }
+            return
         } else if op != "wheel" && peer.focus != id {
             reject(.focus)
-            feedback("Click in this window first.")
+            feedback("Click in this window first.",.focus)
             return
         }
         if op == "copy" {
@@ -490,7 +583,7 @@ final class WindowHub {
             guard peer.waiting == nil, nonce.utf8.count == 24, let value = onCopy(id,who),
                   let text = PlainText.valid(value) else {
                 reject(.copy)
-                feedback("Select text in an editable field first.")
+                feedback("Select text in a supported field first.",.selection)
                 return
             }
             send(["t":"selection","s":id,"v":surface.version,"grant":peer.grant,"nonce":nonce,"text":text],to:who)
@@ -509,7 +602,7 @@ final class WindowHub {
                 reject(.rate)
                 peer.cancelInput()
                 onReset(id,who)
-                feedback("The app is slow to accept input. Click the field again.")
+                feedback("The app is slow to accept input. Click the field again.",.pending)
                 return
             }
             peer.buffered.append((input,now))
@@ -518,33 +611,59 @@ final class WindowHub {
         apply(input,to:surface,from:who,peer:peer)
     }
 
-    private func reportFailure(_ message:String, _ surface:Surface, _ who:Int, _ peer:Listener) {
+    private func sendWarning(_ message:String,_ issue:InputIssue,_ surface:Surface,_ who:Int,_ peer:Listener) {
+        let now=ProcessInfo.processInfo.systemUptime
+        let interval=peer.issue == issue ? 1.1:0.25
+        peer.issue=issue
+        guard now-peer.lastWarning > interval else { return }
+        peer.lastWarning=now
+        send(["t":"feedback","s":surface.id,"v":surface.version,"grant":peer.grant,
+              "message":message,"issue":issue.rawValue],to:who)
+    }
+
+    private func reportFailure(_ message:String, _ surface:Surface, _ who:Int, _ peer:Listener, issue:InputIssue) {
         peer.status.rejection = .declined
         peer.status.reason = message
-        let now = ProcessInfo.processInfo.systemUptime
-        if now-peer.lastWarning > 1.1 {
-            peer.lastWarning = now
-            send(["t":"feedback","s":surface.id,"v":surface.version,"message":message],to:who)
+        sendWarning(message,issue,surface,who,peer)
+    }
+
+    private func accepted(_ effect:InputEffect?,_ surface:Surface,_ who:Int,_ peer:Listener) {
+        peer.status.accepted += 1
+        guard let effect else { return }
+        peer.status.totals.record(effect)
+        // Only a new viewer requests outcome receipts. Older clients already
+        // ignore the extra field in their normal frame acknowledgement.
+        if peer.wantsResults {
+            send(["t":"feedback","s":surface.id,"v":surface.version,"grant":peer.grant,
+                  "effect":effect.rawValue],to:who)
         }
     }
 
     private func apply(_ input:WindowInput,to surface:Surface,from who:Int,peer:Listener) {
         let outcome = onInput(surface.id,who,input)
         if let message=outcome.problem {
-            reportFailure(message,surface,who,peer)
-            peer.buffered.removeAll()
+            let fallback:InputIssue
+            switch input {
+            case .edit,.text: fallback = .edit
+            default: fallback = .control
+            }
+            reportFailure(message,surface,who,peer,issue:outcome.issue ?? fallback)
+            if case .wheel = input { return }
+            peer.cancelInput()
+            peer.blockedSurface=surface.id
+            onReset(surface.id,who)
         } else if let receipt=outcome.receipt {
             peer.waiting=receipt
-            check(receipt,for:surface,from:who,peer:peer,deadline:ProcessInfo.processInfo.systemUptime+0.5)
+            check(receipt,effect:outcome.effect,for:surface,from:who,peer:peer,deadline:ProcessInfo.processInfo.systemUptime+0.75)
         } else {
-            peer.status.accepted += 1
+            accepted(outcome.effect,surface,who,peer)
         }
     }
 
     // Incoming frames, pointer updates and other people keep flowing while
     // this guest waits for the app to acknowledge focus or a text mutation.
     // All buffered actions already passed the grant, frame and input gates.
-    private func check(_ receipt:EditReceipt, for surface:Surface, from who:Int, peer:Listener, deadline:TimeInterval) {
+    private func check(_ receipt:EditReceipt, effect:InputEffect?, for surface:Surface, from who:Int, peer:Listener, deadline:TimeInterval) {
         DispatchQueue.main.asyncAfter(deadline:.now()+0.012) { [weak self,weak peer,weak receipt] in
             guard let self,let peer,let receipt,peer.waiting === receipt,
                   peer.allowed,peer.focus == surface.id,self.peers[who] === peer,
@@ -552,15 +671,16 @@ final class WindowHub {
             let now = ProcessInfo.processInfo.systemUptime
             if now > deadline || peer.buffered.first.map({ now-$0.time > 0.8 }) == true {
                 peer.cancelInput()
+                peer.blockedSurface=surface.id
                 self.onReset(surface.id,who)
-                self.reportFailure(receipt.message,surface,who,peer)
+                self.reportFailure(receipt.message,surface,who,peer,issue:.pending)
                 return
             }
             guard receipt.confirmed() else {
-                self.check(receipt,for:surface,from:who,peer:peer,deadline:deadline)
+                self.check(receipt,effect:effect,for:surface,from:who,peer:peer,deadline:deadline)
                 return
             }
-            peer.status.accepted += 1
+            self.accepted(effect,surface,who,peer)
             peer.waiting = nil
             while peer.waiting == nil && !peer.buffered.isEmpty {
                 let next=peer.buffered.removeFirst()

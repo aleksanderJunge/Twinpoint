@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // The network protocol contains only normalized coordinates and a small set
 // of edit operations. It has no PID, file, window selector, keycode, shortcut,
@@ -8,7 +9,7 @@ enum WindowEdit: String {
     case left = "Left", right = "Right", home = "Home", end = "End", newline = "Return"
 }
 enum WindowInput {
-    case down(CGPoint)
+    case down(CGPoint, word: Bool = false)
     case drag(CGPoint)
     case up(CGPoint)
     case wheel(CGPoint, Int)
@@ -33,7 +34,7 @@ enum WindowInput {
         guard let coordinates=m.point else { return nil }
         let p=CGPoint(x:coordinates[0],y:coordinates[1])
         switch op {
-        case "down": return .down(p)
+        case "down": return .down(p,word:m.flag("word"))
         case "drag": return .drag(p)
         case "up": return .up(p)
         case "wheel":
@@ -87,5 +88,72 @@ struct TextChange: Equatable {
             }
         default: return nil
         }
+    }
+}
+
+// AXRangeForPosition usually describes a character, not an insertion point.
+// AppKit also returns {0, 0} for blank space after text, even in later lines.
+// Use the verified control's own glyph bounds and UTF-16 indices. Never infer
+// a character from a guessed font width or the guest's display scale.
+enum TextGeometry {
+    static func insertion(at point:CGPoint, hit:NSRange?, in value:String,
+                          bounds:(NSRange)->CGRect?) -> Int? {
+        let text=value as NSString
+        let length=text.length
+        guard length > 0 else { return 0 }
+        guard length <= 1_000_000 else { return nil }
+        func glyph(_ index:Int) -> NSRange { text.rangeOfComposedCharacterSequence(at:index) }
+        func newline(_ range:NSRange) -> Bool {
+            CharacterSet.newlines.contains(Unicode.Scalar(text.character(at:range.location)) ?? " ")
+        }
+        if let hit, hit.location >= 0, hit.location <= length,
+           hit.length >= 0, hit.length <= length-hit.location {
+            if hit.location == length { return length }
+            let range=glyph(hit.location)
+            if hit.length > 0 || hit.location > 0 {
+                guard !newline(range), let box=bounds(range) else { return range.location }
+                // A real insertion range can be zero-width. Do not snap it
+                // to the far side of the following character.
+                if hit.length == 0 { return range.location }
+                // A WebKit search field reports the first glyph over its
+                // clear button, even far to the right of the last glyph.
+                // Resolve that out-of-bounds hint by the actual line.
+                if box.insetBy(dx:-1,dy:-1).contains(point) {
+                    return point.x <= box.midX ? range.location : NSMaxRange(range)
+                }
+            }
+        }
+        // A bounded search also covers controls exposing only AXBoundsForRange.
+        // Stop at a hard line break, including CRLF as one grapheme.
+        var lo=0, hi=length
+        for _ in 0..<21 where lo < hi {
+            let mid=lo+(hi-lo)/2
+            let range=glyph(mid)
+            guard let box=bounds(range), box.height>0 else { return nil }
+            if point.y < box.minY {
+                hi=range.location
+            } else if point.y >= box.maxY {
+                lo=NSMaxRange(range)
+            } else if newline(range) || point.x <= box.midX {
+                hi=range.location
+            } else {
+                lo=NSMaxRange(range)
+            }
+        }
+        return lo == hi ? lo : nil
+    }
+
+    static func word(at index:Int, in value:String) -> NSRange? {
+        let text=value as NSString
+        guard text.length>0, index>=0, index<=text.length, text.length<=1_000_000 else { return nil }
+        let offset=min(text.length-1,index)
+        let line=text.lineRange(for:NSRange(location:offset,length:0))
+        guard line.length<=16_384 else { return nil }
+        var result:NSRange?
+        text.enumerateSubstrings(in:line,options:[.byWords,.substringNotRequired]) { _,range,_,stop in
+            if NSLocationInRange(offset,range) { result=range; stop.pointee=true }
+            else if range.location>offset { stop.pointee=true }
+        }
+        return result ?? text.rangeOfComposedCharacterSequence(at:offset)
     }
 }

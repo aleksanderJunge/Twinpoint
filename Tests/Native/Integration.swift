@@ -59,6 +59,7 @@ func require(_ passed: Bool, _ detail: String) {
 
 @MainActor private func runWindows(_ host: NativeApp) async throws {
     frameChecks()
+    await pdfChecks()
     updateChecks()
     gestureFeedbackChecks()
     addressingChecks()
@@ -69,6 +70,7 @@ func require(_ passed: Bool, _ detail: String) {
     await hitChecks()
     try await peopleChecks()
     try await receiptChecks()
+    await consentChecks()
     host.name = "Alex"
     require(!HostAccess(accessibility:false,pointer:true).ready &&
             !HostAccess(accessibility:true,pointer:false).ready &&
@@ -179,6 +181,24 @@ func require(_ passed: Bool, _ detail: String) {
     mouse(winA,.leftMouseDown,toggle)
     mouse(winA,.leftMouseUp,toggle)
     await waitFor("Real NSView mouse methods route a click only to A") { first.toggle.state == .on && second.toggle.state == .off }
+    await waitFor("Guest reports click count independently of raw pointer updates") {
+        guest.windows?.totals.clicks == 1
+    }
+    let ownerReport=host.interactionReport()
+    let guestReport=guest.interactionReport()
+    require(![guestReport,ownerReport].contains(where:{ report in
+        ["Project A","Project B","Alex","Sam","twinpoint4-"].contains(where:report.contains)
+    }) && ownerReport.contains("Clicks 1") && guestReport.contains("Clicks 1"),
+            "Local diagnostics contain input counts without names, window titles or invites")
+    host.showDiagnostics()
+    await waitFor("A live report opens without pausing shared windows") {
+        host.panel?.attachedSheet != nil && !share.paused
+    }
+    try await snapshot(host.panel!.attachedSheet!,"interaction")
+    host.inspectingInput=false
+    await waitFor("The report closes without changing grants") {
+        host.panel?.attachedSheet == nil && hub.controls(user)
+    }
     let beforeB = winB.frameID
     let field = CGPoint(x:0.23,y:0.36)
     click(winB,field)
@@ -359,10 +379,30 @@ func require(_ passed: Bool, _ detail: String) {
 func runNativeTests(_ app: NativeApp) {
     Task { @MainActor in
         do {
-            #if TYPING_TEST
+            #if OFFSCREEN_TEST
+            guard CommandLine.arguments.dropFirst() == ["--offscreen"] else { exit(2) }
+            frameChecks()
+            updateChecks()
+            gestureFeedbackChecks()
+            backgroundChecks()
+            permissionLogicChecks()
+            await pdfChecks()
+            let offline=await ControlTest().checkSampleLaunch()
+            require(offline,"Separate offline sample loads PDFKit and modern WKWebView without ordering a window")
+            try await peopleChecks()
+            try await receiptChecks()
+            try await ownedWindowTyping()
+            require(!NSApp.windows.contains(where: { $0.isVisible }) && !NSApp.isActive,
+                    "No test windows shown and no app activation")
+            print("PASS — \(checks) offscreen checks")
+            #elseif TYPING_TEST
             try await crossProcessTyping()
             print("PASS — cross-process typing verified")
             #else
+            guard !CommandLine.arguments.contains("--offscreen") else {
+                print("Build the offscreen configuration with ./native.sh --test --offscreen")
+                exit(2)
+            }
             try await ownedWindowTyping()
             if !CommandLine.arguments.contains("--only-typing") { try await runWindows(app) }
             print("PASS — \(checks) native window checks")
@@ -383,6 +423,7 @@ struct NativeTestApp {
         let app = NSApplication.shared
         let owner = NativeApp()
         app.setActivationPolicy(.accessory)
+        InputGuest.launchIfNeeded(app)
         startAddressReceiverIfNeeded()
         app.delegate = owner
         withExtendedLifetime(owner) { app.run() }

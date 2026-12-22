@@ -11,8 +11,15 @@ struct HostAccess: Equatable {
         return HostAccess(accessibility:trusted,pointer:ControlPermission.pointerAllowed(trusted:trusted))
     }
 
-    // Only called from a Request button on this Mac. Both requests can
-    // return before System Settings applies the host's decision.
+    func shouldPromptOnLaunch(reviewed:Bool,hadControl:Bool,changedBuild:Bool) -> Bool {
+        // A new ad-hoc signature can invalidate prior access while the
+        // Settings switch still looks enabled. Prompt once for that build.
+        // A person who only views windows never gets an upgrade prompt.
+        !ready && (!reviewed || (hadControl && changedBuild))
+    }
+
+    // Invoked by first-run onboarding or a local control action. Both calls
+    // can return before Settings applies a decision.
     func request() {
         if !accessibility {
             let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -33,7 +40,6 @@ struct HostAccess: Equatable {
 
     @Published private(set) var access: HostAccess?
     @Published private(set) var result: Result = .idle
-    @Published private(set) var requested: HostAccess?
     private var monitor: Any?
     private var timer: Timer?
     private weak var target: NSWindow?
@@ -42,9 +48,15 @@ struct HostAccess: Equatable {
     private var pendingVerification = true
     private let read: () -> HostAccess
     private let deliver:(CGEvent) -> Void
+    private let prompt:(HostAccess) -> Void
+    @Published private var askedControl = false
+    @Published private var askedPointer = false
+    private var followingGrant = false
 
     init(deliver:@escaping (CGEvent) -> Void = { $0.postToPid(getpid()) },
+         prompt:@escaping (HostAccess) -> Void = { $0.request() },
          read:@escaping () -> HostAccess = HostAccess.current) {
+        self.prompt = prompt
         self.read = read
         self.deliver = deliver
     }
@@ -70,13 +82,37 @@ struct HostAccess: Equatable {
         verify(in:panel)
     }
 
+    // Each system prompt is allowed at most once per launch. If a request
+    // has already been made, the local UI links straight to the settings.
+    var needsSettings:Bool {
+        guard let access,!access.ready else { return false }
+        return access.accessibility ? askedPointer : askedControl
+    }
+
     func request() {
         refresh()
-        guard let access, !access.ready else { return }
+        guard let access, !access.ready, !needsSettings else { return }
         pendingVerification = true
-        requested = access
-        access.request()
+        followingGrant = true
+        if !access.accessibility { askedControl = true }
+        else { askedPointer = true }
+        prompt(access)
         refresh()
+    }
+
+    func followGrant() {
+        guard followingGrant, let access, access.accessibility else { return }
+        followingGrant = false
+        if !access.pointer && !askedPointer {
+            request()
+            followingGrant = false
+        }
+    }
+
+    func cancelRequest() {
+        followingGrant = false
+        stop()
+        pendingVerification = true
     }
 
     func verify(in panel:NSWindow?) {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Standalone Mac app. No WebKit, VM image, server, or admin install.
+# Standalone Mac app. The offline control sample uses the system WebKit framework.
 set -euo pipefail
 cd "$(dirname "$0")"
 mode="${1:---release}"
@@ -9,6 +9,13 @@ case "$mode" in
 esac
 base="${BUILD_DIR:-$PWD/build/native}"
 out="$base/${mode#--}"
+quiet=0
+sampleopt=()
+if [[ "$mode" == --test && "${2:-}" == --offscreen ]]; then
+    quiet=1
+    sampleopt=(-D OFFSCREEN_TEST)
+    out="$base/offscreen"
+fi
 app="$out/Twinpoint.app"
 if [[ "$mode" == --typing ]]; then app="$out/Twinpoint Typing Check.app"; fi
 mkdir -p "$app/Contents/"{MacOS,Helpers,Resources} "$out/Twinpoint.iconset" "$base/cache"
@@ -20,13 +27,28 @@ ditto "$sparkle/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 framework=(-F "$sparkle" -framework Sparkle -Xlinker -headerpad_max_install_names
     -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
+# Keep the bundle IDs and Developer ID team stable across releases so
+# Privacy & Security can recognize updates. No certificate is required for
+# development. An explicitly configured release must never fall back to ad hoc.
+signing=(--force --sign - --timestamp=none)
+if [[ "$mode" == --release && -n "${TWINPOINT_DEVELOPER_ID:-}" ]]; then
+    [[ "$TWINPOINT_DEVELOPER_ID" == "Developer ID Application: "* ]] || {
+        echo "Set TWINPOINT_DEVELOPER_ID to the full Developer ID Application identity." >&2
+        exit 2
+    }
+    signing=(--force --sign "$TWINPOINT_DEVELOPER_ID" --options runtime --timestamp)
+fi
 archs=("$(uname -m)")
 opt=()
 link=()
-sources=(Sources/{Transport,Board,Room,WindowInput,Internet,WindowInteraction,MacWindow,Overlay}.swift Examples/WindowLab.swift Native/*.swift)
+sources=(Sources/{Transport,Board,Room,WindowInput,Internet,WindowInteraction,MacWindow,Overlay}.swift Examples/WindowLab.swift Examples/SamplePDF.swift Native/*.swift)
 if [[ "$mode" == --test || "$mode" == --typing ]]; then
     opt=(-D NATIVE_TEST -whole-module-optimization -Onone)
     link=(-tags twinpointtest)
+    if [[ "$quiet" == 1 ]]; then
+        opt+=(-D OFFSCREEN_TEST)
+        /usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' "$app/Contents/Info.plist"
+    fi
     sources+=(Tests/WindowFixture.swift Tests/TypingLab.swift Tests/Native/*.swift)
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier local.twinpoint.windows.test' "$app/Contents/Info.plist"
     if [[ "$mode" == --typing ]]; then
@@ -49,6 +71,7 @@ compile "$(uname -m)" Resources/Icon.swift -o "$out/icon"
 bins=()
 helpers=()
 labs=()
+samples=()
 for arch in "${archs[@]}"; do
     compile "$arch" -parse-as-library ${opt[@]+"${opt[@]}"} "${framework[@]}" "${sources[@]}" -o "$out/app-$arch"
     bins+=("$out/app-$arch")
@@ -57,6 +80,8 @@ for arch in "${archs[@]}"; do
     CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -buildvcs=false -trimpath -ldflags="-s -w" \
         ${link[@]+"${link[@]}"} -o "$out/link-$arch" ./cmd/twinpoint-link
     helpers+=("$out/link-$arch")
+    compile "$arch" -parse-as-library -O ${sampleopt[@]+"${sampleopt[@]}"} Native/DockChannel.swift Examples/{ControlSample,SamplePDF}.swift -o "$out/sample-$arch"
+    samples+=("$out/sample-$arch")
     if [[ "$mode" == --typing ]]; then
         fixture="$app/Contents/Helpers/Typing Lab.app"
         mkdir -p "$fixture/Contents/MacOS"
@@ -65,7 +90,7 @@ for arch in "${archs[@]}"; do
             -c 'Set :CFBundleName Typing Lab' -c 'Set :CFBundleDisplayName Typing Lab' \
             "$fixture/Contents/Info.plist"
         compile "$arch" -parse-as-library Tests/TypingLab.swift -o "$fixture/Contents/MacOS/WindowLab"
-        codesign --force --sign - --timestamp=none "$fixture"
+        codesign "${signing[@]}" "$fixture"
     elif [[ "$mode" != --test ]]; then
         compile "$arch" -parse-as-library -D WINDOW_LAB -O Examples/WindowLab.swift -o "$out/lab-$arch"
         labs+=("$out/lab-$arch")
@@ -73,10 +98,25 @@ for arch in "${archs[@]}"; do
 done
 lipo -create "${bins[@]}" -output "$app/Contents/MacOS/Twinpoint"
 lipo -create "${helpers[@]}" -output "$app/Contents/Helpers/TwinpointLink"
-codesign --force --sign - --timestamp=none --identifier local.twinpoint.windows.peer "$app/Contents/Helpers/TwinpointLink"
+codesign "${signing[@]}" --identifier local.twinpoint.windows.peer "$app/Contents/Helpers/TwinpointLink"
 # Dock tiles belong to apps. Give each simultaneously open document a
 # fixed identity at build time. No bundles are created or changed at runtime.
 identity="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+sample="$app/Contents/Helpers/Twinpoint Sample.app"
+mkdir -p "$sample/Contents/MacOS"
+cp Examples/WindowLab.plist "$sample/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $identity.sample" \
+    -c 'Set :CFBundleName Twinpoint Sample' -c 'Set :CFBundleDisplayName Twinpoint Sample' \
+    -c 'Set :CFBundleExecutable Sample' -c 'Add :LSUIElement bool true' "$sample/Contents/Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$app/Contents/Info.plist")"
+    /usr/libexec/PlistBuddy -c "Set :$key $value" "$sample/Contents/Info.plist"
+done
+if [[ "$quiet" == 1 ]]; then
+    /usr/libexec/PlistBuddy -c 'Add :TwinpointSampleOffscreen bool true' "$sample/Contents/Info.plist"
+fi
+lipo -create "${samples[@]}" -output "$sample/Contents/MacOS/Sample"
+codesign "${signing[@]}" "$sample"
 for slot in 1 2 3 4 5 6; do
     viewer="$app/Contents/Helpers/Twinpoint Window $slot.app"
     contents="$viewer/Contents"
@@ -95,9 +135,9 @@ for slot in 1 2 3 4 5 6; do
         -c "Add :TwinpointWindowSlot integer $slot" \
         -c "Delete :NSLocalNetworkUsageDescription" \
         -c "Delete :NSScreenCaptureUsageDescription" "$contents/Info.plist"
-    codesign --force --sign - --timestamp=none "$viewer"
+    codesign "${signing[@]}" "$viewer"
 done
-codesign --force --sign - --timestamp=none "$app"
+codesign "${signing[@]}" "$app"
 codesign --verify --deep --strict "$app"
 if [[ "$mode" == --typing ]]; then
     echo "To test, run Tools/check-typing.sh"
@@ -114,7 +154,7 @@ else
     done
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier local.twinpoint.windows.lab' "$lab/Contents/Info.plist"
     lipo -create "${labs[@]}" -output "$lab/Contents/MacOS/WindowLab"
-    codesign --force --sign - --timestamp=none "$lab"
+    codesign "${signing[@]}" "$lab"
     codesign --verify --deep --strict "$lab"
     echo "$app"
 fi

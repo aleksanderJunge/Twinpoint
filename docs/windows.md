@@ -1,4 +1,4 @@
-# Twinpoint 0.5.0 for Mac
+# Twinpoint 0.5.1 for Mac
 
 Both people can share Mac windows in the same session. Each original stays on its owner’s Mac. A remote copy opens as a native window that you can arrange alongside your own apps. Each person has a separate pointer. There is no call, microphone or audio stream.
 
@@ -6,27 +6,29 @@ Both people can share Mac windows in the same session. Each original stays on it
 
 Unzip **Twinpoint-Mac.zip** and open **Twinpoint.app** on a Mac running macOS 15.2 or later. For automatic installation, move the app into a writable Applications folder before opening it. The panel stays open through pairing and sharing. Closing or minimising it leaves the session running. Reopen it with the Dock icon, the pointer menu → **Show Twinpoint**, or **Window → Show Twinpoint** (⌘0) while Twinpoint is active. Copies you closed stay closed. The number beside the menu bar icon counts the shared windows.
 
-This is a prototype with ad-hoc signatures and no Apple notarization. macOS may block a downloaded copy. You can check the [SHA-256 hashes](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.0/SHA256SUMS.txt) and [build from source](https://github.com/aleksanderJunge/Twinpoint/blob/v0.5.0/DEVELOPMENT.md). Leave your system security settings in place.
+This is a prototype with ad-hoc signatures and no Apple notarization. macOS may block a downloaded copy. You can check the [SHA-256 hashes](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.1/SHA256SUMS.txt) and [build from source](https://github.com/aleksanderJunge/Twinpoint/blob/v0.5.1/DEVELOPMENT.md). Leave your system security settings in place.
 
-On the setup screen, choose the permissions you want to use, then **Continue**. Before a session, you can reopen **Permissions** from the pointer menu.
+Twinpoint opens directly to **Share** and **Join**. The window owner decides who may interact, even when the system permission is on. You can dismiss the prompt to join someone else, try the built-in examples or share view only.
 
-- **Window control** lets you give someone permission to interact with your windows. Choose **Request Access**. In System Settings → Privacy & Security, look for **Device Control and Data Access** on macOS 27.2 or **Accessibility** on earlier versions such as macOS 15. Come back to Twinpoint. The check runs automatically once the panel or sheet is active. Allow pointer access if prompted. To receive someone else’s windows or use the examples, you can skip control access.
-- **Permissions verified** means Twinpoint saw both permissions and received its own test movement. This never clicks a shared app. It cannot guarantee that an individual third-party control is editable. Return to **Check Sharing Permissions** in the pointer menu during a session.
-- **If the switch is on but access still fails**, fully quit with ⌘Q between sessions and reopen the same app. macOS can retain a grant tied to an earlier ad-hoc signature. If necessary, use **Show This Copy** in Twinpoint to select the current app in Finder. In the control pane, remove only the old Twinpoint entry with − and add the current copy. Return to Twinpoint and wait for verification.
-- **Local Network** is for two Macs on the same Wi-Fi or Ethernet. Choose **Request Access** to trigger the [system permission request](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). Choose Allow if prompted. If you already answered, review **Open Settings**. Twinpoint shows a verified connection after a local session actually connects. You can skip this for Internet sessions.
+- **Window control** uses the [macOS system request](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions). In System Settings → Privacy & Security, enable Twinpoint in **Device Control and Data Access** on macOS 27.0–27.2 or **Accessibility** on earlier releases. Return to Twinpoint. If a second pointer request appears, allow it to enable addressed mouse gestures. Twinpoint checks automatically.
+- **Window control verified** means both permissions were present and Twinpoint received a tagged test movement in its own window. **Standard controls only** means fields and buttons may still work while some drags or scrolling are unavailable. Open **Permissions** in the pointer menu to check individual controls in an optional sample.
+- **If the switch is on but access is off**, quit between sessions with ⌘Q and reopen the same copy. macOS can [tie permission to a previous ad-hoc build](https://developer.apple.com/forums/thread/739988). Open **Permissions → The switch is on but access is still off → Show Twinpoint in Finder**. In System Settings, remove only the old Twinpoint entry with − and add the current copy. Return to Twinpoint.
+- **Local Network** is requested by [macOS when needed](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). Choose Allow for same-network sessions. If previously denied, use **System Settings → Privacy & Security → Local Network**, then start a fresh connection. “Local Network is working” appears after a real local connection.
 - **Window sharing** happens later. [The system picker](https://developer.apple.com/videos/play/wwdc2023/10053/?time=629) asks you to choose each window. There is no need to enable full-screen recording.
 
 ## Updates
 
-**Moving from 0.4** — Install the [0.5.0 Mac ZIP](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.0/Twinpoint-Mac.zip) manually once on both Macs. Quit the older app between sessions and open the new copy. A 0.4 peer can still join a one-way session. Both peers need 0.5 or newer for sharing back.
+**Moving from 0.4** — Install the [0.5.1 Mac ZIP](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.1/Twinpoint-Mac.zip) manually once on both Macs. Quit the older app between sessions and open the new copy. A 0.4 peer can still join a one-way session. Both peers need 0.5 or newer for sharing back.
 
-**Starting in 0.5** — After setup, Twinpoint uses [Sparkle](https://sparkle-project.org/documentation/) to check the latest stable GitHub release when due, about every six hours while running. Twinpoint checks the signed feed, bundle identity, version, build and download address. The update ZIP must pass signature verification before extraction. Only the app is updated. The example and guide stay where you put them.
+**Starting in 0.5** — Twinpoint uses [Sparkle](https://sparkle-project.org/documentation/) to check the latest stable GitHub release when due, about every six hours while running. Twinpoint checks the signed feed, bundle identity, version, build and download address. The update ZIP must pass signature verification before extraction. Only the app is updated. The example and guide stay where you put them.
 
 When the menu says **Verified · Installs on Quit**, finish your session and quit the main Twinpoint app with ⌘Q. The app stays running if you close its window or quit only a document viewer. If macOS needs permission to replace the app, it may ask you. An update can require renewed window control permission.
 
 Use **Check for Updates** on demand. Turn off **Install Updates on Quit** to disable future automatic checks and downloads. A previously staged update will still install on quit. An earlier opt-out carries over. GitHub receives normal download information such as the IP address. Twinpoint sends no names, invites, text or window content to the update service.
 
 ## Try both roles on one Mac
+
+To check this build’s actual ability to control another app, enable window control and choose **Permissions → Test in a Sample Window**. Twinpoint starts a bundled temporary app. The app independently reports whether a checkbox changed, text was selected and replaced, a drag finished, PDF text became selected and two offline web fields saw edits. Do not move or cover the sample during the test. It closes itself. No invite or shared document is needed.
 
 1. Choose **Try on this Mac → Open Examples**. This starts a private loopback session. Only two disposable example originals and their two live copies participate. It does not require a network connection, an invitation or Accessibility permission.
 2. Drag the slider or the green circle in a copy. The corresponding original changes. Click a field, press **⌘A** and type. Change the other original directly and watch the update arrive in its copy.
@@ -41,7 +43,7 @@ To check interaction with another process, open **Examples/Window Lab.app** from
 2. Click **Create Invite → Copy Invite**. Send it privately to one guest. An invite is single-use. Internet invitations expire after five minutes. You can choose **Share Window** now or after admission.
 3. On the second Mac choose **Join**, enter your display name and paste the whole invite into Twinpoint. Click **Join**. If **Copy Reply** appears, send the reply back to the host and keep Twinpoint open. The host pastes it in **Guest reply** and clicks **Connect**.
 4. Compare the six digits with the person you invited over a trusted channel. A name is supplied by the guest. Decline unexpected requests or codes that differ. A pending request times out after about 90 seconds.
-5. Choose **View Only** for pointers or **Allow Interaction** for supported controls. The second option allows this person to change data and copy selected text in all the windows you share during this session, including later additions. The permission lasts until you revoke it, remove the guest or end the session.
+5. Choose **View Only** for pointers or **Allow Interaction** for supported controls. The second option allows this person to change data and copy selected text in all the windows you share during this session, including later additions. The permission lasts until you revoke it, remove the guest or end the session. If macOS asks for permission, return to the panel. Twinpoint continues your choice for up to 90 seconds if the request, person and shared windows are unchanged. Cancel to leave interaction off.
 6. Select one window using the macOS sharing picker. After setup, stay in the original app. Use the pointer icon in the menu bar to add windows, admit more people or stop sharing. Use a fresh invite for each guest. Up to five guests and six simultaneous windows are supported.
 
 **Internet privacy.** The host sends room data directly to each guest over encrypted connections. Both peers learn each other’s network addresses. Automatic mode uses [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/faq/) to discover the public IPv4 address and port. Only discovery packets go there. IPv6-only mode skips the lookup. The invitation and optional reply are transferred through your private chat. There is no server to operate, automatic port forwarding or relay fallback.
@@ -77,26 +79,37 @@ Click a Dock icon to focus or restore a copy. **⌘W** closes that copy and remo
 | Action | How it works |
 | --- | --- |
 | Point | Move your mouse over the guest window. View-only guests can also point. |
-| Click | Press standard buttons, checkboxes, radio controls and some links. |
-| Edit | Click an editable field. Try typing, selection, **⌘A**, arrows, Shift + arrows, Delete, Backspace or Return in a multiline field. |
-| Copy and paste | **⌘C** requests the selected text of a supported editable field. **⌘V** sends plain text from the guest. The limit is 4 KiB. Both actions require interaction access. The host clipboard is untouched. |
+| Click | Press buttons, checkboxes, radio controls, links and some custom views that provide an explicit press action. |
+| Edit | Click the field, drag to select text or double-click a word. Try **⌘A**, left and right arrows, Shift with arrows, Delete, Unicode text and Return in multiline fields. |
+| Copy and paste | **⌘C** requests the current selection in a supported field. **⌘V** sends up to 4 KB of plain text to that field. The two clipboards are otherwise separate. |
 | Drag | Slider changes are continuous. Supported canvas gestures apply when released. Keep the gesture inside one control with the drag path clear. |
 | Scroll | Use a wheel or trackpad for vertical scrolling. Mac apps vary in the scroll controls they expose. |
 | Right-click | Opens a local menu with editing and display options. **Toggle Original Title Bar** hides or restores the top strip. It starts visible so you can reach search fields. |
 | Cancel | **Esc** clears the current interaction. Switching windows cancels unfinished gestures. |
 
-**Typing.** Keep your copy active and click the input you want. Twinpoint sends text and supported edits, never global keyboard shortcuts. Some apps move the insertion point to the end. If a web form is slow to confirm a change, Twinpoint waits briefly. If you see an error, check the current text before trying again. Return adds a line only in supported multiline fields.
+**Typing.** Keep the viewer copy active and click the field. Twinpoint targets the exact field on the original Mac. It sends text and supported edits, never global keyboard shortcuts. While waiting for a browser to apply an edit, it queues subsequent text briefly. If either person changes the field unexpectedly, click it again before continuing. Check the visible result before retrying an unconfirmed edit.
 
-**Permissions and limits.** The Mac sharing each original needs control access to allow interaction with other apps. Review **Check Sharing Permissions** for the name of the control pane on your version of macOS. If you decide to allow Twinpoint, return and choose the action again. You can also admit with View Only and enable interaction later under the guest’s name. The OS permission is broader than the sharing session and stays in effect until you remove it. See [Apple’s permission guide](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
+**Window control** is needed on each Mac whose windows the other person can operate. macOS grants access to the app, and the window owner separately grants access to a viewer. Choose **View Only** to keep a guest’s interaction off. You can change this under their name later. See [Apple’s permission guide](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
 
 Input is restricted to the confirmed window and supported controls. Keep originals visible and unminimised. Some standard controls can work in a background window. If a control refuses input, bring the original forward, close sheets and move overlapping documents apart. Two same-app windows with identical bounds can be ambiguous. Moving one a little can help. Window controls, menus, dialogs, known secure fields and some sensitive apps are excluded. In the protected upper strip or a toolbar, only a verified editable control can receive text input. Custom editors, cross-process browser views, games and protected content may only support viewing. Precise pointer routing uses a non-public CoreGraphics coordinate function that may change with macOS. If unavailable, Twinpoint declines these gestures. App-wide shortcuts, files, secondary windows and system dialogs are outside the shared view.
 
+### What can vary by app
+
+| Window | What to try |
+| --- | --- |
+| Native text editors | Click an ordinary field, double-click a word or drag in a selectable text view. Read-only text may allow selection. Secure fields are blocked. |
+| Signal, other Electron apps and websites | Try search, then the editor. The controls can use different technology even within one app. Some custom message composers ignore Accessibility edits. Ask the owner to click the intended field once if it needs focus. Check the draft before sending anything. |
+| Preview | For a PDF, choose **Tools → Text Selection** and keep the drag path exposed. Try a PDF with embedded text. An image or scan may have no selectable text. Type in search or an editable form field. |
+| Custom canvases, games and protected windows | Buttons may work while a drag fails. Try the original visible and in front. Unsupported or protected controls can remain view only. |
+
 ### When you see pointers but clicks do nothing
 
-1. Check the guest window title. **View only** allows pointing. On the host, open the pointer menu, choose the guest’s name and review **Allow Interaction**. Restricted apps stay view only.
-2. Have the host click the original document, close any open dialog and expose the area you’re trying to use. Overlaps elsewhere in the window can stay in place. The guest’s message distinguishes focus, blocked points, ambiguous windows and permissions.
-3. In the host’s pointer menu, open the guest’s name to see the number of points, events that passed Twinpoint’s checks and the most recent refusal message. These are per-session counters. A click can generate several events. Acceptance means the request passed Twinpoint’s checks. The app may still ignore it.
-4. To distinguish an app limitation from an input problem, share the separate **Examples/Window Lab.app** through the picker and try its checkbox. If that works and a particular editor does not, the editor may expose limited macOS controls.
+1. On the Mac sharing the window, confirm **Allow Interaction** for the right person and open **Permissions**. The viewer needs no Accessibility permission to operate a window owned by someone else.
+2. Open **Interaction Report** in both session panels. Try one checkbox, a drag and a few letters in a harmless field. Counts refresh while the report is open. Move the report away from the original so it does not cover the test area.
+3. If **Clicks** or **Text commands** stay at zero on the viewer, check the copy is active, interactive and has a current picture. If they rise on the viewer but stay at zero on the owner, check the connection, update both Macs and reconnect. If they rise on both, read **Last refusal** on the owner. A **sent** event was passed to macOS. A **verified** change was read back from the selected control. Some controls offer no readback. Older versions may omit the result.
+4. If the sample passes, compare with **Examples/Window Lab.app** through the normal picker. If only one app or editor fails, check its row above. If the sample fails, resolve the indicated permission, focus or control issue first.
+
+**Copy Report** puts a short diagnostic summary on your clipboard. It omits names, titles, text, mouse positions and network addresses. It stays local until you choose to share it. Include the app name and which safe action failed separately when reporting a bug. The counters are discarded when the session ends.
 
 ## Stop or change access
 
@@ -111,8 +124,8 @@ Only share non-sensitive content with people you trust. Every admitted guest see
 
 ## Verification
 
-The Mac integration checks run a separate Dock viewer, an authenticated loopback session, real window capture and real macOS Accessibility operations against a disposable document owned by the test host. They check native and multiline editing, a header search field, Unicode, a covered original, protected input, revocation and simultaneous sharing in opposite directions. The web fixture uses an offline in-process WebKit view and reads back the form values and input events. An optional second test uses a separately launched app with modern WKWebView and requires a specific macOS permission.
+The desktop test runs a viewer and a guest in separate processes. It streams a captured test window over pinned TLS and QUIC using local sockets. The checks observe AppKit controls and an offline WebKit document independently. They cover clicks, selection, Unicode, a burst of keystrokes, a covered window, protected fields and revocation. A separate offscreen test sends commands to built-in controls over the same network stack, with optional delay, jitter and packet loss. The offscreen test does not exercise system input permission.
 
-A local test cannot verify every third-party app or network. Custom browser controls may ignore Accessibility, and a protected view may remain read only. The release was built on Apple silicon. Intel execution and connections between two different home networks still need real-world testing.
+The test fixtures do not certify an entire third-party app. Signal and Preview can behave differently from sample web and PDF controls. This build was tested on Apple silicon. Intel execution and a pair of separate home networks remain unverified.
 
 For the board, offline Linux desktop or Windows/Linux client, use [Twinpoint 0.3 on both ends](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0). Its invitations are separate from 0.4.

@@ -8,7 +8,41 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"os"
+	"sync/atomic"
+	"time"
 )
+
+// Test builds only. Delay datagrams, not application callbacks, so TLS,
+// acknowledgements, congestion control and retransmission are all exercised.
+// Keep memory bounded even if a test times out with images in flight.
+type homeLink struct {
+	net.PacketConn
+	seq    atomic.Uint64
+	queued atomic.Int32
+}
+
+func (c *homeLink) WriteTo(p []byte, addr net.Addr) (int, error) {
+	n := c.seq.Add(1)
+	if n%113 == 0 {
+		return len(p), nil
+	}
+	if c.queued.Add(1) > 512 {
+		c.queued.Add(-1)
+		return len(p), nil
+	}
+	data := append([]byte(nil), p...)
+	// Roughly 70ms RTT with occasional jitter and 0.9% loss in each direction.
+	delay := 35 * time.Millisecond
+	if n%41 == 0 {
+		delay += 12 * time.Millisecond
+	}
+	time.AfterFunc(delay, func() {
+		defer c.queued.Add(-1)
+		_, _ = c.PacketConn.WriteTo(data, addr)
+	})
+	return len(p), nil
+}
 
 func init() {
 	internet = network{
@@ -19,6 +53,9 @@ func init() {
 				return nil, err
 			}
 			p := newPath(sock, sock.LocalAddr().(*net.UDPAddr).AddrPort(), false)
+			if os.Getenv("TWINPOINT_TEST_LINK") == "home" {
+				p.transport.Conn = &homeLink{PacketConn: sock}
+			}
 			p.waitForReply = !guest
 			return []*path{p}, nil
 		},

@@ -10,6 +10,21 @@ import ApplicationServices
             "Never substitute a different focus or an unverified main window")
     require(!permit(false,true,true,false) && !permit(true,true,true,false) && !permit(false,true,true,true,false),
             "Covered points and legacy inactive windows cannot receive pointer events")
+    require(ControlHint.classify("org.whispersystems.signal-desktop",interactive:true,electron:false) == .web &&
+            ControlHint.classify("studio.coset.editor",interactive:true,electron:false) == nil &&
+            ControlHint.classify("com.apple.Preview",interactive:true,electron:false) == .preview &&
+            ControlHint.classify("com.apple.Terminal",interactive:false,electron:false) == .restricted,
+            "Explain web editors, document selection and restricted apps separately")
+    let hinted=Surface(id:2,version:1,title:"Example",size:CGSize(width:300,height:500),interactive:true,hint:.web)
+    var wire=hinted.packet
+    require(Surface.parse(wire)==hinted,"Compatibility tips use a fixed wire enum")
+    wire["hint"]="private input"
+    require(Surface.parse(wire)?.hint == nil,"No arbitrary peer-supplied compatibility text")
+    var totals=InteractionTotals()
+    totals.warning("permission")
+    require(totals.lastIssue == .permission,"The viewer retains the reason after a notice fades")
+    totals.warning("a peer-controlled string")
+    require(totals.lastIssue == nil && totals.warnings == 2,"Unknown refusal strings never reach a copied report")
     let web = "AXWebArea"
     let press = [kAXPressAction]
     let label = [kAXStaticTextRole,kAXGroupRole,web]

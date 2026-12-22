@@ -9,6 +9,8 @@ enum WidgetKind { case button, text, slider, canvas, unavailable }
 // short-lived caret for value-only controls. The adapter must revalidate the
 // exact value before using it. No text is retained or sent to the guest.
 final class TextCaret {
+    let selectWord:Bool
+    init(selectWord:Bool = false) { self.selectWord=selectWord }
     private var anchor: (Data, NSRange)?
     func clear() { anchor = nil }
     func remember(_ range:NSRange, digest:Data) { anchor = (digest,range) }
@@ -80,7 +82,7 @@ final class WindowInteraction<Surface: WindowSurface> {
         }
         switch input {
         case .reset: reset(id);return nil
-        case .down(let p):
+        case .down(let p,let word):
             drag[id]=nil
             fields[id]=nil
             guard let q=local(p,allowField:true) else {return blocked}
@@ -97,7 +99,7 @@ final class WindowInteraction<Surface: WindowSurface> {
                 if let field=fields[other], surface.same(element,field.element) {fields[other]=nil}
             }
             if kind == .text {
-                let caret = TextCaret()
+                let caret = TextCaret(selectWord:word)
                 guard surface.select(element,from:q,to:q,caret:caret) else {return surface.gestureFailure ?? unsupported}
                 fields[id]=(element,caret)
             }
@@ -117,7 +119,10 @@ final class WindowInteraction<Surface: WindowSurface> {
             case .text:
                 guard let field=fields[id], surface.same(field.element,d.element),
                       q.y >= bounds.minY+36 || surface.permitsHeaderField(d.element,at:q) else { reset(id);return blocked }
-                if moved && !surface.select(d.element,from:d.start,to:q,caret:field.caret){reset(id);return unsupported}
+                if moved && !surface.select(d.element,from:d.start,to:q,caret:field.caret) {
+                    reset(id)
+                    return surface.gestureFailure ?? "This app couldn’t select that text. Keep the drag inside the same text field."
+                }
             case .button:
                 if !end {return nil}
                 guard let hit=surface.hit(q),surface.same(d.element,hit),

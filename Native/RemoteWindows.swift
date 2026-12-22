@@ -43,6 +43,14 @@ final class RemoteWindows {
     var viewerID:Int { me }
     private var grant = 0
     private var allowed = false
+    var canInteract:Bool { allowed && entries.contains(where:{ $0.info.interactive }) }
+    private(set) var totals=InteractionTotals()
+    private func transmit(_ packet:Message) {
+        var event=packet
+        if event.str("t") == "action" { totals.observe(event.str("op")) }
+        if event.str("t") == "seen" { event["results"]=true }
+        send(event)
+    }
     private var highest = 0
     private var timer: Timer?
     private weak var guest: GuestRoom?
@@ -110,7 +118,7 @@ final class RemoteWindows {
                 let busy = otherSlots().union(copies.values.map(\.slot))
                 if separate, let slot = (1...Surface.limit).first(where:{ !busy.contains($0) }) {
                     let copy = DockCopy(s,slot:slot,me:me,members:members,allowed:allowed,grant:grant)
-                    copy.send = { [weak self] data in self?.send(data) }
+                    copy.send = { [weak self] data in self?.transmit(data) }
                     copy.changed = { [weak self] in self?.changed() }
                     copy.showSession = { [weak self] in self?.showSession() }
                     if copy.start(focus:focusFirst && entries.isEmpty) {
@@ -120,7 +128,7 @@ final class RemoteWindows {
                     }
                 }
                 let remote = RemoteWindow(s, host:host.name, offset:initialOffset+entries.count)
-                remote.send = { [weak self] data in self?.send(data) }
+                remote.send = { [weak self] data in self?.transmit(data) }
                 remote.changed = { [weak self] in self?.changed() }
                 windows[id] = remote
                 remote.access(allowed,grant:grant)
@@ -133,6 +141,18 @@ final class RemoteWindows {
             windows.removeValue(forKey:id)?.finish()
             changed()
         case "marker", "feedback", "selection":
+            if m.str("t") == "feedback" {
+                guard let entry=entries.first(where:{ $0.info.id == id }),
+                      !entry.hidden, entry.info.version == m.num("v") else { return }
+                if m["effect"] != nil {
+                    if allowed, grant == m.num("grant"),let result=InputEffect(rawValue:m.str("effect")) {
+                        totals.record(result)
+                    }
+                    return
+                }
+                if m["grant"] != nil && (!allowed || m.num("grant") != grant) { return }
+                if !m.str("message").isEmpty { totals.warning(m.str("issue")) }
+            }
             if let copy = copies[id] {
                 guard m.num("v") == copy.info.version, !copy.hidden else { return }
                 if m.str("t") == "marker", (m.num("who") == me || members[m.num("who")] == nil) { return }
@@ -264,6 +284,11 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
     }
 
     func present(focus: Bool = true) {
+        #if OFFSCREEN_TEST
+        // This build tests decoded frames and input without ordering a
+        // window on the user's desktop or activating an application.
+        precondition(!window.isVisible && !window.isKeyWindow)
+        #else
         guard !ended else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         unhide()
@@ -275,6 +300,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
             window.order(.below,relativeTo:current.windowNumber)
         } else { window.orderFront(nil) }
         window.makeFirstResponder(view)
+        #endif
     }
 
     func change(_ value: Surface) {

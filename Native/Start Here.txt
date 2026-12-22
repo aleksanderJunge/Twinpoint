@@ -1,4 +1,4 @@
-Twinpoint 0.5.0     •     Mac to Mac
+Twinpoint 0.5.1     •     Mac to Mac
 Apple silicon or Intel, macOS 15.2 or later
 
 Unzip Twinpoint-Mac.zip. Put Twinpoint.app in a writable Applications
@@ -6,13 +6,12 @@ folder and open it. Closing the panel leaves your session running.
 Use the Dock, the pointer menu → Show Twinpoint or ⌘0 to reopen it.
 
 First launch
-    To let someone control your windows, request Window control.
-    Return from System Settings. Twinpoint checks access automatically.
-    A verified result means the test movement reached Twinpoint.
-    Joining to view someone else's windows needs no control permission.
-    Request Local Network only for the same Wi-Fi or Ethernet.
-    macOS asks you to select each window when you share.
-    Choose Continue. Revisit Sharing Permissions in the menu anytime.
+    Open Share or Join. You can join without control permission.
+    To allow interaction with your windows, accept the macOS request.
+    Enable Twinpoint in Privacy & Security if prompted, then come back.
+    Twinpoint checks access automatically. You can share view only.
+    macOS asks for Local Network during local connections and lets you
+    choose individual windows when you share.
 
 Try it alone
     Choose Try on this Mac → Open Examples.
@@ -22,7 +21,7 @@ Try it alone
     for testing control of another app. Press ⌘N to add a document.
 
 Try it together
-    Install 0.5.0 on both Macs and create a fresh invite.
+    Install 0.5.1 on both Macs and create a fresh invite.
     Choose Share → Create Invite. For the same Wi-Fi, select Local.
     Send the invite privately. Your guest chooses Join. If they see
     Copy Reply, have them send it back for you to paste in Guest reply.
@@ -44,6 +43,17 @@ Interaction
     Supported controls can work behind other apps on the owner's Mac.
     Keep the whole path of a drag visible. Some apps still need focus.
 
+If you see the pointer but clicks or typing fail
+    On the Mac sharing the window, confirm Allow Interaction.
+    Permissions → Test in a Sample Window checks seven controls locally.
+    This test is optional and opens a temporary window.
+    Open Interaction Report on both Macs and try a harmless edit.
+    Compare the counts and the owner's last refusal.
+    In Preview, use Text Selection on a PDF with selectable text.
+    In Signal and other web-based apps, try a search field first.
+    Some editors require the owner to click the field once.
+    Guide.md explains which actions can be verified.
+
 Dock icons
     Each remote window has a Dock icon with a small Twinpoint badge.
     Close a copy with ⌘W. Reopen it from the Twinpoint pointer menu.
@@ -58,4 +68,4 @@ Read Guide.md for permissions, limits, troubleshooting and privacy.
 This prototype is ad-hoc signed without Apple notarization. macOS may
 block downloads or require you to re-approve control after an update.
 
-https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.0
+https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.1

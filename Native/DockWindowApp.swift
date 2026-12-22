@@ -19,7 +19,11 @@ import AppKit
               else { exit(0) }
         let app = NSApplication.shared
         let owner = DockWindowApp(slot:slot)
+        #if OFFSCREEN_TEST
+        app.setActivationPolicy(.accessory)
+        #else
         app.setActivationPolicy(.regular)
+        #endif
         app.delegate = owner
         withExtendedLifetime(owner) { app.run() }
         exit(0)
@@ -29,7 +33,9 @@ import AppKit
 
     func applicationDidFinishLaunching(_ note:Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
+        #if !OFFSCREEN_TEST
         installMenus()
+        #endif
         copies.initialOffset = slot-1
         copies.send = { [weak self] event in self?.send(event) }
         copies.onError = { [weak self] _ in self?.exitWindow() }
@@ -68,10 +74,12 @@ import AppKit
             copies.receive(m)
             guard let remote = copy else { exitWindow(); return }
             if first {
+                #if !OFFSCREEN_TEST
                 let icon = DockArtwork.icon(remote.info.icon)
                 NSApp.applicationIconImage = icon
                 NSApp.dockTile.display()
                 remote.window.miniwindowImage = icon
+                #endif
                 remote.onClose = { [weak self] in
                     DispatchQueue.main.async { self?.exitWindow() }
                 }
@@ -83,7 +91,7 @@ import AppKit
         #if NATIVE_TEST
         case "typingStep":
             guard let copy else { return }
-            Task { @MainActor in await typeInFixture(copy, step:m.str("step")) }
+            Task { @MainActor in await typeInFixture(copy, step:m.str("step"),wire:m.flag("wire")) }
         case "testClose": copy?.window.performClose(nil)
         case "testMinimize": copy?.window.miniaturize(nil)
         case "testClick":

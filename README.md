@@ -2,7 +2,7 @@
 
 Share individual Mac windows with a friend. Work in your own apps as usual. Their copies open beside their apps, each with a Dock icon and a small Twinpoint badge. You each have a pointer, and **either of you can share a window**.
 
-**[Download Twinpoint 0.5.0 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.0/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.0) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
+**[Download Twinpoint 0.5.1 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.1/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.1) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
 
 ![A guest window with the other person’s green pointer over the Window Lab sample](docs/native-window.png)
 
@@ -10,7 +10,7 @@ Share individual Mac windows with a friend. Work in your own apps as usual. Thei
 
 ## Share with a friend
 
-1. Open Twinpoint on both Macs. To let someone interact with your windows, request **Window control**. Return from System Settings and wait for **Permissions verified**. Use **Local Network** for the same Wi-Fi or Ethernet. Viewers can skip control permission.
+1. Open Twinpoint on both Macs. The Mac sharing a window needs control access for interaction. Respond to the system prompt and return to Twinpoint. It checks automatically. You can join as a viewer without enabling control.
 2. Choose **Share** and create an invite. Send it privately. Your guest chooses **Join**. If they receive a reply code, have them send it back for you to paste into Twinpoint.
 3. Compare the six digits before admitting your guest. **View Only** lets them point. **Allow Interaction** also lets them change data and copy selected text in supported controls.
 4. Choose the exact window in the macOS picker. Add more through the Twinpoint pointer menu. Guests see the windows you choose, including ones you add later.
@@ -23,6 +23,12 @@ Up to five guests can join. The inviter shares with everyone admitted. Each gues
 **Working in the background** — Click a field in your active copy and type. Many controls can respond even when another app covers the original. Raw pointer gestures need a clear path. Secure fields, system prompts and some custom or browser-based editors cannot be controlled. [What works](docs/windows.md#background-windows)
 
 **Reopening windows** — Closing the panel leaves the session running. Use the Dock, the pointer menu → **Show Twinpoint**, or **⌘0**. Closing a remote copy leaves the original open. Reopen it from the pointer menu.
+
+### If you can see the pointer but clicks or typing fail
+
+Open **Interaction Report** on both Macs, then try one click and type in a safe field. The report distinguishes events sent, refusals and confirmed changes without collecting what you typed. For a local check, choose **Permissions → Test in a Sample Window** on the Mac sharing the window. It checks a checkbox, selection, typing, dragging, a generated PDF and two web controls. This test is optional.
+
+**App limits** — In Preview, select actual PDF text with the Text Selection tool. Type into search or an editable PDF form field. In web and Electron apps such as Signal, search and message editing can behave differently. [Read the troubleshooting guide](docs/windows.md#when-you-see-pointers-but-clicks-do-nothing).
 
 ## Try it on one Mac
 
@@ -38,6 +44,6 @@ Starting with 0.5.0, Twinpoint automatically checks the latest stable GitHub rel
 
 ## Compatibility
 
-Apple silicon and Intel, **macOS 15.2 or later**. The apps are ad-hoc signed and lack Apple notarization. macOS may block a download or require you to re-approve control after an update. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.0/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
+Apple silicon and Intel, **macOS 15.2 or later**. The apps are ad-hoc signed and lack Apple notarization. macOS may block a download or require you to re-approve control after an update. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.1/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
 
 [Twinpoint 0.3](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0) remains available for the board, offline Linux desktop and Windows/Linux guests. [0.3 guide](docs/guide.md) · [0.5 test coverage](docs/windows.md#verification)

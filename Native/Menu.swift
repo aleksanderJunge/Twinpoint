@@ -103,8 +103,9 @@ extension NativeApp: NSMenuDelegate {
                 owner.beginDemo()
             }
         } else {
+            action("Interaction Report…","waveform.path.ecg") { $0.showDiagnostics() }
             if let host = publisher, let hub {
-                action("Check Sharing Permissions…","hand.raised") { $0.showAccessCheck() }
+                action("Permissions…","hand.raised") { $0.showAccessCheck() }
                 if request != nil { action("Review Join Request…","person.badge.plus") { $0.showPanel() } }
                 if room != nil && !demo && host.members.count < 6 && request == nil {
                     action("Invite Someone…","person.badge.plus") { $0.showInvite() }

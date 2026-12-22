@@ -39,11 +39,37 @@ enum NativeTicket {
     @Published var networks = [String]()
     @Published private(set) var updateVersion: String?
     let updates = UpdateChecker()
+    @Published var inspectingInput = false
     @Published var checkingAccess = false {
-        didSet { if !alertActive { sharing?.paused = checkingAccess } }
+        didSet {
+            if !alertActive { sharing?.paused = checkingAccess }
+            if !checkingAccess {
+                pendingControl=nil
+                requestOnSheet=false
+                verification.cancelRequest()
+            }
+        }
     }
+    #if NATIVE_TEST
+    var verification = HostVerification(prompt:{ _ in })
+    #else
+    let verification = HostVerification()
+    #endif
+    private struct PendingControl {
+        let session:UUID
+        let member:Int
+        let code:String?
+        let expires:TimeInterval
+        let surfaces:Set<Int>
+    }
+    private var pendingControl:PendingControl?
+    var waitingForControl:Bool { pendingControl != nil }
+    private var promptOnLaunch=false
+    private var requestOnSheet=false
     private static let reviewedKey = "permissions.reviewed.v3"
     private static let controlKey = "permissions.hadControl"
+    private static let checkedBuildKey = "permissions.checkedBuild"
+    private static var build:String { Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "" }
     private var addresses = [[String:String]]()
     private(set) var room: HostRoom?
     private(set) var guest: GuestRoom?
@@ -93,6 +119,7 @@ enum NativeTicket {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
+        #if !OFFSCREEN_TEST
         installMenus()
         let space = NSWorkspace.shared.notificationCenter
         for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
@@ -100,6 +127,7 @@ enum NativeTicket {
             space.addObserver(self,selector:#selector(privacyStop),name:event,object:nil)
         }
         refreshNetworks()
+        #endif
         #if NATIVE_TEST
         runNativeTests(self)
         #else
@@ -110,12 +138,15 @@ enum NativeTicket {
         }
         updates.onManualResult = { [weak self] result in self?.showUpdateResult(result) }
         let defaults=UserDefaults.standard
-        let lostAccess=defaults.bool(forKey:Self.controlKey) && !AXIsProcessTrusted()
-        if defaults.bool(forKey:Self.reviewedKey) && !lostAccess {
-            startUpdates()
-        } else {
-            step = .permissions
+        let current=HostAccess.current()
+        verification.refresh()
+        promptOnLaunch=current.shouldPromptOnLaunch(reviewed:defaults.bool(forKey:Self.reviewedKey),
+            hadControl:previouslyEnabled,changedBuild:defaults.string(forKey:Self.checkedBuildKey) != Self.build)
+        if !promptOnLaunch {
+            defaults.set(true,forKey:Self.reviewedKey)
+            defaults.set(Self.build,forKey:Self.checkedBuildKey)
         }
+        startUpdates()
         showPanel()
         #endif
     }
@@ -143,6 +174,7 @@ enum NativeTicket {
 
     func reviewPermissions() {
         guard !active else { return }
+        verification.returnedFromSettings()
         step = .permissions
         report("")
         showPanel()
@@ -150,18 +182,15 @@ enum NativeTicket {
 
     func showAccessCheck() {
         if !active { reviewPermissions(); return }
-        guard publisher != nil, sharing?.picking != true else { return }
+        guard publisher != nil, sharing?.picking != true, !inspectingInput else { return }
+        verification.returnedFromSettings()
         showPanel()
         checkingAccess = true
     }
 
     func finishPermissions() {
         guard step == .permissions else { return }
-        #if !NATIVE_TEST
-        UserDefaults.standard.set(true,forKey:Self.reviewedKey)
-        UserDefaults.standard.set(AXIsProcessTrusted(),forKey:Self.controlKey)
-        startUpdates()
-        #endif
+        verification.cancelRequest()
         startPage(join:joinMode)
     }
 
@@ -214,9 +243,6 @@ enum NativeTicket {
         guard !active else { return }
         refreshNetworks()
         joinMode = join
-        #if !NATIVE_TEST
-        guard UserDefaults.standard.bool(forKey:Self.reviewedKey) else { reviewPermissions(); return }
-        #endif
         step = .start
         report("")
         showPanel()
@@ -281,7 +307,10 @@ enum NativeTicket {
         self.hub = hub
         let sharing = WindowSharing(hub:hub,room:channel)
         self.sharing = sharing
-        hub.onChange = { [weak self] in self?.updateStatus() }
+        hub.onChange = { [weak self] in
+            self?.sharing?.prepareControls()
+            self?.updateStatus()
+        }
         sharing.finishedPicking = { [weak self] ok in
             guard let self else { return }
             self.updateStatus()
@@ -352,7 +381,7 @@ enum NativeTicket {
     func decide(_ id: Int, allow: Bool?) {
         guard let room, request?.id == id else { return }
         if let allow {
-            if allow && !ensurePermission() { return }
+            if allow && !ensurePermission(for:id,code:request?.code) { return }
             guard self.room === room, request?.id == id else { return }
             room.admit(id)
             if allow { hub?.setAccess(id,allowed:true) }
@@ -360,20 +389,72 @@ enum NativeTicket {
         } else { room.remove(id) }
     }
 
-    private func ensurePermission() -> Bool {
-        guard !checkingAccess else { return false }
-        let access = HostAccess.current()
-        if access.ready {
-            #if !NATIVE_TEST
-            UserDefaults.standard.set(true,forKey:Self.controlKey)
-            #endif
-            return true
-        }
-        // Never silently approve full interaction while the pointer gate
-        // is closed. Only the local user can ask macOS to grant access.
-        report("Check sharing permissions, then choose Allow Interaction again. View Only still works.",error:true)
+    var previouslyEnabled:Bool { UserDefaults.standard.bool(forKey:Self.controlKey) }
+
+    // A user who already chose Allow Interaction should not have to repeat
+    // that choice after the system dialog. Keep the intent local, short-lived
+    // and bound to this one request or roster entry and set of windows.
+    private func ensurePermission(for id:Int,code:String? = nil) -> Bool {
+        guard !checkingAccess, !inspectingInput, !alertActive, sharing?.picking != true else { return false }
+        verification.refresh()
+        if verification.access?.accessibility == true { return true }
+        pendingControl=PendingControl(session:session,member:id,code:code,
+            expires:ProcessInfo.processInfo.systemUptime+90,surfaces:Set(hub?.surfaces.keys.map{$0} ?? []))
+        requestOnSheet=true
         showAccessCheck()
         return false
+    }
+
+    func permissionTick() {
+        guard let panel, panel.isVisible, !panel.isMiniaturized,
+              step == .start || step == .permissions || checkingAccess else { return }
+        verification.refresh()
+        guard NSApp.isActive, (panel.attachedSheet ?? panel).isKeyWindow else { return }
+        if checkingAccess && panel.attachedSheet == nil { return }
+        if (promptOnLaunch && step == .start && !joinMode) || (checkingAccess && requestOnSheet) {
+            promptOnLaunch=false
+            requestOnSheet=false
+            #if !NATIVE_TEST
+            UserDefaults.standard.set(true,forKey:Self.reviewedKey)
+            UserDefaults.standard.set(Self.build,forKey:Self.checkedBuildKey)
+            #endif
+            verification.request()
+        }
+        verification.followGrant()
+        verification.verifyWhenReady(in:panel)
+        #if !NATIVE_TEST
+        if verification.access?.accessibility == true && !previouslyEnabled {
+            UserDefaults.standard.set(true,forKey:Self.controlKey)
+        }
+        #endif
+        guard checkingAccess, let pending=pendingControl else { return }
+        guard validConsent(pending) else {
+            checkingAccess=false
+            report("The request changed or expired. Review who can interact before continuing.",error:true)
+            return
+        }
+        guard verification.access?.accessibility == true, verification.result != .checking else { return }
+        checkingAccess=false
+        // Wait for SwiftUI's sheet to detach before presenting a picker.
+        Task { @MainActor [weak self] in
+            for _ in 0..<30 where self?.panel?.attachedSheet != nil {
+                try? await Task.sleep(for:.milliseconds(40))
+            }
+            guard let self, !self.checkingAccess, self.panel?.attachedSheet == nil,
+                  self.panel?.isVisible == true, self.validConsent(pending) else { return }
+            self.verification.refresh()
+            guard self.verification.access?.accessibility == true else { return }
+            if pending.code != nil { self.decide(pending.member,allow:true) }
+            else { self.hub?.setAccess(pending.member,allowed:true) }
+        }
+    }
+
+    private func validConsent(_ intent:PendingControl) -> Bool {
+        guard session == intent.session, publisher?.running == true, !alertActive,
+              sharing?.picking == false, ProcessInfo.processInfo.systemUptime <= intent.expires,
+              Set(hub?.surfaces.keys.map{$0} ?? []) == intent.surfaces else { return false }
+        if let code=intent.code { return request?.id == intent.member && request?.code == code }
+        return publisher?.members[intent.member] != nil && hub?.controls(intent.member) == false
     }
 
     func confirmControl(_ id: Int) {
@@ -392,7 +473,7 @@ enum NativeTicket {
         sharing?.paused = false
         guard accepted, self.publisher === host, host.members[id] != nil,
               returnRoom == nil || sendingCount > 0,
-              (demo && sharing?.examples.isEmpty == false) || ensurePermission() else { return }
+              (demo && sharing?.examples.isEmpty == false) || ensurePermission(for:id) else { return }
         hub?.setAccess(id,allowed:true)
     }
 
@@ -522,7 +603,7 @@ enum NativeTicket {
                 self.step = .connected
                 self.busy = false
                 self.report("")
-                if self.demo, HostAccess.current().ready { self.hub?.setAccess(event.num("id"),allowed:true) }
+                if self.demo, HostAccess.current().accessibility { self.hub?.setAccess(event.num("id"),allowed:true) }
             default: break
             }
             self.windows?.receive(event)
@@ -550,6 +631,7 @@ enum NativeTicket {
         guard !ending else { return }
         ending = true
         checkingAccess = false
+        inspectingInput = false
         session = UUID()
         expiry?.invalidate()
         sharing?.stopAll()

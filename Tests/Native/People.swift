@@ -8,6 +8,7 @@ private final class TestVisitor {
     var grant = 0
     var frames = [Int:Int]()
     var feedback = ""
+    var issue:InputIssue?
     var ack = true
     init(_ ticket: Invitation, _ name: String, offer:Bool = true) {
         let client = GuestRoom(invite:ticket,name:name,nativeWindows:true,offersShareBack:offer)
@@ -17,7 +18,7 @@ private final class TestVisitor {
             case "self": self?.id = m.num("id")
             case "waiting": self?.code = m.str("code")
             case "access": self?.grant = m.num("grant")
-            case "feedback": self?.feedback = m.str("message")
+            case "feedback": self?.feedback = m.str("message"); self?.issue=InputIssue(rawValue:m.str("issue"))
             default: break
             }
         }
@@ -136,10 +137,10 @@ private final class TestVisitor {
     }
     require(hub.status(alex.id)?.accepted == 2,"A rejected input is never counted as delivered")
     let explanation = "The shared window is covered."
-    hub.onInput = { _,_,_ in InputResult(explanation) }
+    hub.onInput = { _,_,_ in InputResult(explanation,issue:.window) }
     sam.click(2)
     await waitFor("Host and guest receive the same specific explanation for refused input") {
-        hub.status(sam.id)?.lastRejection == explanation && sam.feedback == explanation
+        hub.status(sam.id)?.lastRejection == explanation && sam.feedback == explanation && sam.issue == .window
     }
     viewer.client.event(["t":"gone","s":3,"v":1])
     await waitFor("Leaving the window clears only that pointer") {

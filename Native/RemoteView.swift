@@ -200,7 +200,7 @@ final class RemoteView: NSView, NSTextInputClient {
         caret = convert(event.locationInWindow,from:nil)
         dragging = true
         if remote?.interactive != true { remote?.pointer(p) }
-        remote?.action("down",["x":p.x,"y":p.y])
+        remote?.action("down",["x":p.x,"y":p.y,"word":event.clickCount == 2])
     }
 
     override func mouseDragged(with event: NSEvent) {

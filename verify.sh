@@ -2,11 +2,19 @@
 # Mac integration checks with local-only network fixtures.
 set -eu
 cd "$(dirname "$0")"
-if [[ "${1:-}" != --classic ]]; then
-    go test -count=1 ./...
-    ./test.sh
-    exec ./native.sh --test
-fi
+case "${1:-}" in
+    --classic) ;;
+    ""|--offscreen)
+        go test -count=1 ./...
+        ./test.sh
+        if [[ "${1:-}" == --offscreen ]]; then
+            ./native.sh --test --offscreen
+            TWINPOINT_TEST_LINK=home "${BUILD_DIR:-$PWD/build/native}/offscreen/Twinpoint.app/Contents/MacOS/Twinpoint" --offscreen
+            exit
+        fi
+        exec ./native.sh --test ;;
+    *) echo "Usage: ./verify.sh [--offscreen|--classic]" >&2; exit 2 ;;
+esac
 export BUILD_DIR="${BUILD_DIR:-$PWD/build/checks}"
 mkdir -p "$BUILD_DIR/cache"
 BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"

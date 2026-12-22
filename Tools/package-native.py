@@ -35,7 +35,8 @@ helper = "Twinpoint.app/Contents/Helpers/TwinpointLink"
 lab = "Examples/Window Lab.app/Contents/MacOS/WindowLab"
 viewers = tuple(f"Twinpoint.app/Contents/Helpers/Twinpoint Window {i}.app/Contents/MacOS/TwinpointWindow"
                 for i in range(1,7))
-executables = (entry,helper,lab) + viewers
+sample = "Twinpoint.app/Contents/Helpers/Twinpoint Sample.app/Contents/MacOS/Sample"
+executables = (entry,helper,lab,sample) + viewers
 # Sign the app-only archive. Copy its exact representation (including
 # Sparkle's framework symlinks) into the larger first-install download.
 sparkle = sdk()
@@ -68,6 +69,11 @@ with zipfile.ZipFile(package) as z:
     check(z.testzip() is None,"Damaged Mac archive")
     for name in executables:
         check((z.getinfo(name).external_attr >> 16) & 0o111,"Missing executable mode on "+name)
+    sample_info = plistlib.loads(z.read(sample.split("MacOS/")[0]+"Info.plist"))
+    check(sample_info["CFBundleIdentifier"] == "local.twinpoint.windows.sample" and
+          sample_info["CFBundleShortVersionString"] == version and sample_info["LSUIElement"] is True and
+          "TwinpointSampleOffscreen" not in sample_info,
+          "Mismatched control sample")
     for i, binary in enumerate(viewers,1):
         viewer = plistlib.loads(z.read(binary.split("MacOS/")[0]+"Info.plist"))
         check(viewer["CFBundleIdentifier"] == f"local.twinpoint.windows.viewer{i}" and

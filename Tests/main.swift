@@ -70,6 +70,42 @@ func stateTests() {
     check(WindowInput.parse(["op":"down","x":1.08,"y":0]) == nil, "no out-of-window coordinates")
     check(WindowInput.parse(["op":"wheel","x":0.4,"y":0.3,"dir":0]) == nil, "explicit scroll direction")
     check(WindowInput.parse(["op":"key","text":"abc"]) == nil, "one character per edit")
+    if case .down(let point,let word) = WindowInput.parse(["op":"down","x":0.2,"y":0.6,"word":true]) {
+        check(point == CGPoint(x:0.2,y:0.6) && word,"word selection follows only a mouse down")
+    } else { check(false,"double click parser") }
+    if case .down(_,let word) = WindowInput.parse(["op":"down","x":0.1,"y":0.5]) {
+        check(!word,"older peers keep ordinary single clicks")
+    } else { check(false,"single click parser") }
+    func hit(_ x:CGFloat,_ y:CGFloat,_ range:NSRange?=nil)->Int? {
+        TextGeometry.insertion(at:CGPoint(x:x,y:y),hit:range,in:"abc\ndef") { pos in
+            let offset=pos.location
+            let row=offset<4 ? 0:1
+            return CGRect(x:(offset%4)*10,y:row*17,width:10,height:17)
+        }
+    }
+    check(hit(2,6,NSRange(location:0,length:1)) == 0 && hit(9,6,NSRange(location:0,length:1)) == 1,
+          "left and right halves of a glyph differ")
+    check(hit(235,6,NSRange(location:0,length:0)) == 3 && hit(235,23,NSRange(location:0,length:0)) == 7,
+          "blank space to the right lands at each line end")
+    check(hit(220,5,NSRange(location:0,length:1)) == 3,"ignore a false first glyph at a search field's far edge")
+    check(hit(-2,18) == 4 && hit(280,88) == 7,"beginning of the second line and below the text")
+    check(hit(27,6,NSRange(location:Int.max,length:Int.max)) == 3,"bad accessibility ranges cannot wrap")
+    check(TextGeometry.insertion(at:.zero,hit:nil,in:"") { _ in nil } == 0,"empty field insertion")
+    check(TextGeometry.insertion(at:CGPoint(x:15,y:0),hit:NSRange(location:1,length:1),in:"🌊") {
+        $0 == NSRange(location:0,length:2) ? CGRect(x:0,y:0,width:20,height:12):nil
+    } == 2,"selection stays on whole emoji boundaries")
+    check(TextGeometry.word(at:1,in:"Café news") == NSRange(location:0,length:4) &&
+          TextGeometry.word(at:8,in:"Café news") == NSRange(location:5,length:4),
+          "double click selects a Unicode word")
+    check(TextGeometry.word(at:0,in:"👩🏽‍💻 test")?.length == "👩🏽‍💻".utf16.count,"double click keeps joined emoji intact")
+    check(TextGeometry.word(at:-1,in:"abc") == nil && TextGeometry.word(at:Int.max,in:"abc") == nil,
+          "refuse an invalid word offset")
+    var probes=0
+    let last=TextGeometry.insertion(at:CGPoint(x:1_000_001,y:3),hit:nil,in:String(repeating:"a",count:1_000_000)) { r in
+        probes += 1
+        return CGRect(x:r.location,y:0,width:1,height:10)
+    }
+    check(last == 1_000_000 && probes<=21,"glyph search is bounded even on a long line")
     let emoji = TextChange.plan(.edit(.back,extend:false),selected:NSRange(location:3,length:0),in:"a🌿",multiline:false)
     check(emoji?.selection == NSRange(location:1,length:2) && emoji?.insert == "", "backspace preserves composed characters")
     check(TextChange.plan(.edit(.newline,extend:false),selected:NSRange(location:0,length:0),in:"",multiline:false) == nil,"single line return blocked")

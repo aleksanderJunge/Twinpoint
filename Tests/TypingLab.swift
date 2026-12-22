@@ -3,6 +3,16 @@
 import AppKit
 import WebKit
 
+// A custom AppKit control whose semantic role is a group, like some
+// toolbar-free SwiftUI and hybrid controls. Activation is explicit.
+final class LabelAction:NSView {
+    var presses=0
+    override func accessibilityPerformPress() -> Bool {
+        presses += 1
+        return true
+    }
+}
+
 #if !NATIVE_TEST
 @main
 #endif
@@ -13,6 +23,7 @@ import WebKit
     let editor = NSTextView(frame:NSRect(x:18,y:224,width:460,height:96))
     let search = NSSearchField(frame:NSRect(x:148,y:406,width:322,height:26))
     let secure = NSSecureTextField(frame:NSRect(x:18,y:14,width:220,height:28))
+    let labelAction=LabelAction(frame:NSRect(x:18,y:373,width:185,height:24))
     let toggle = NSButton(checkboxWithTitle:"Mark",target:nil,action:nil)
     #if NATIVE_TEST
     // Legacy WebKit is used only in this offline, same-process test. Its
@@ -64,17 +75,24 @@ import WebKit
         field.placeholderString = "Local test document"
         secure.placeholderString = "Protected test control"
         toggle.frame = NSRect(x:280,y:14,width:130,height:28)
-        for v in [field, editor, search, secure, toggle, web] as [NSView] { window.contentView!.addSubview(v) }
+        labelAction.setAccessibilityElement(true)
+        labelAction.setAccessibilityRole(.group)
+        labelAction.setAccessibilityLabel("Sample action")
+        for v in [field, editor, search, secure, toggle, labelAction, web] as [NSView] { window.contentView!.addSubview(v) }
         window.initialFirstResponder = nil
         window.orderFrontRegardless()
         window.makeFirstResponder(nil)
         let html = """
             <!doctype html><meta charset="utf-8">
-            <style>body{margin:0}input,textarea{position:absolute;left:8px;width:410px;
-            font:18px -apple-system;height:40px;box-sizing:border-box}input{top:10px}textarea{top:78px}</style>
+            <style>body{margin:0}input,textarea,#compose{position:absolute;left:8px;width:210px;
+            font:18px -apple-system;height:40px;box-sizing:border-box}input{top:10px}textarea{top:78px}
+            #compose{top:78px;left:232px;border:1px solid #aaa}
+            button{position:absolute;top:10px;left:232px;width:210px;height:40px}</style>
             <input type="search" id="q" aria-label="Test search" autocomplete="off">
             <textarea id="notes" aria-label="Test web editor"></textarea>
-            <script>var edits = 0; document.addEventListener('input', () => edits++)</script>
+            <div id="compose" contenteditable="true" role="textbox" aria-label="Compose"></div>
+            <button onclick="presses++"><span>Press</span></button>
+            <script>var presses=0;var edits = 0; document.addEventListener('input', () => edits++)</script>
             """
         #if NATIVE_TEST
         web.mainFrame.loadHTMLString(html,baseURL:nil)
@@ -116,14 +134,18 @@ import WebKit
             cover = other
         }
         checking = true
-        let script="[document.querySelector('#q').value,document.querySelector('#notes').value,edits]"
+        let script="[document.querySelector('#q').value,document.querySelector('#notes').value,edits,document.querySelector('#q').selectionEnd-document.querySelector('#q').selectionStart,document.getElementById('compose').textContent,presses,document.querySelector('#q').selectionStart]"
         func report(_ data:Any?) {
             self.checking = false
-            guard let values=data as? [Any], values.count == 3 else { return }
+            guard let values=data as? [Any], values.count == 7 else { return }
             let sibling = self.cover?.contentView?.subviews.first as? NSTextField
+            let selection = self.field.currentEditor()?.selectedRange
             let record:[String:Any] = ["id":self.window.windowNumber, "field":self.field.stringValue,
                 "editor":self.editor.string, "search":self.search.stringValue, "protected":self.secure.stringValue.isEmpty,
-                "web":values[0],"notes":values[1],"edits":values[2],"marked":self.toggle.state == .on,
+                "selection":selection?.length ?? -1, "start":selection?.location ?? -1,
+                "longSelection":self.editor.selectedRange.length, "longStart":self.editor.selectedRange.location,
+                "nativePresses":self.labelAction.presses,"htmlText":values[4],"pagePresses":values[5],"webStart":values[6],
+                "webSelected":values[3], "web":values[0],"notes":values[1],"edits":values[2],"marked":self.toggle.state == .on,
                 "covered":self.cover != nil,"sibling":sibling?.stringValue ?? ""]
             self.state = record
             if let result=self.result { try? JSONSerialization.data(withJSONObject:record).write(to:result,options:.atomic) }
