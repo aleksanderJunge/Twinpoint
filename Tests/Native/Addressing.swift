@@ -9,7 +9,9 @@ private let samples: [(NSEvent.EventType,CGPoint)] = [
     (.leftMouseUp,CGPoint(x:112,y:77)),
     (.scrollWheel,CGPoint(x:183,y:66)),
     (.leftMouseDown,CGPoint(x:93.375,y:72.125)),
-    (.leftMouseUp,CGPoint(x:93.375,y:72.125))
+    (.leftMouseUp,CGPoint(x:93.375,y:72.125)),
+    (.leftMouseDown,CGPoint(x:201.1234567,y:81.2345678)),
+    (.leftMouseUp,CGPoint(x:201.1234567,y:81.2345678))
 ]
 
 @MainActor func startAddressReceiverIfNeeded() {
@@ -21,7 +23,9 @@ private let samples: [(NSEvent.EventType,CGPoint)] = [
     panel.alphaValue = 0
     panel.ignoresMouseEvents = true
     panel.hidesOnDeactivate = false
+    #if !OFFSCREEN_TEST
     panel.orderBack(nil)
+    #endif
     print(panel.windowNumber)
     fflush(stdout)
     for (type,local) in samples {
@@ -33,7 +37,8 @@ private let samples: [(NSEvent.EventType,CGPoint)] = [
         let valid = type == .scrollWheel ? event.scrollingDeltaY < 0 && event.scrollingDeltaX == 0 :
                   event.clickCount == 1 && event.eventNumber == 45
         guard valid, event.type == type, event.windowNumber == panel.windowNumber,
-              event.locationInWindow == local, raw.location == quartz else {
+              hypot(event.locationInWindow.x-local.x,event.locationInWindow.y-local.y)<0.001,
+              hypot(raw.location.x-quartz.x,raw.location.y-quartz.y)<0.001 else {
             fputs("Window fixture \(type) got window \(event.windowNumber), local \(event.locationInWindow), global \(raw.location)\n",stderr)
             exit(3)
         }

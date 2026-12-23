@@ -7,6 +7,7 @@ private final class TestVisitor {
     var ended = false
     var grant = 0
     var frames = [Int:Int]()
+    var selection:Message?
     var feedback = ""
     var issue:InputIssue?
     var ack = true
@@ -18,6 +19,7 @@ private final class TestVisitor {
             case "self": self?.id = m.num("id")
             case "waiting": self?.code = m.str("code")
             case "access": self?.grant = m.num("grant")
+            case "selection": self?.selection=m
             case "feedback": self?.feedback = m.str("message"); self?.issue=InputIssue(rawValue:m.str("issue"))
             default: break
             }
@@ -44,6 +46,7 @@ private final class TestVisitor {
     var requests = [Message]()
     var actions = [Int:Int]()
     var pointerWindows = [Int:Int]()
+    var clicks = [Int:Int]()
     var owners = Set<Int>()
     var reverse = [Int:Int]()
     var descriptors = [Int:Surface]()
@@ -56,6 +59,7 @@ private final class TestVisitor {
     room.sendUI = { m in if m.str("t") == "room" { requests = m["requests"] as? [Message] ?? [] } }
     hub.onInput = { surface, id, _ in actions[surface] = id; return InputResult() }
     hub.onPoint = { surface,member,_ in pointerWindows[member.id] = surface }
+    hub.onClick = { surface,member,_ in clicks[member.id]=surface }
     hub.onClearPointer = { surface,id in
         if pointerWindows[id] == surface { pointerWindows[id] = nil }
     }
@@ -120,6 +124,7 @@ private final class TestVisitor {
     await waitFor("View-only pointer reaches host independently of an edit rejection") {
         pointerWindows[viewer.id] == 3 && hub.status(viewer.id)?.lastRejection == "View only"
     }
+    require(clicks == [alex.id:1,sam.id:2],"Only admitted clicks pulse on the owner’s copy")
     let alexActions = hub.status(alex.id)?.actions ?? 0
     let alexPoints = hub.status(alex.id)?.pointers ?? 0
     for _ in 0..<160 {
@@ -214,4 +219,90 @@ private final class TestVisitor {
     ready=true
     try await Task.sleep(for:.milliseconds(100))
     require(applied == 1,"Geometry changes cancel both the receipt and buffered text")
+}
+
+// Use a real connection. Hold focus and selection acknowledgements separately
+// so a fast copy can arrive between them, as on a busy browser renderer.
+@MainActor func delayedSelectionChecks() async throws {
+    let room=try HostRoom(ip:"127.0.0.1",name:"Owner",nativeWindows:true)
+    let hub=WindowHub(room)
+    var requests=[Message]()
+    room.sendUI={ if let list=$0["requests"] as? [Message] { requests=list } }
+    room.start()
+    defer { room.stop() }
+    await waitFor("Delayed selection listener") { room.invitation != nil }
+    let client=TestVisitor(room.invitation!,"Editor")
+    await waitFor("Delayed selection admission") { !requests.isEmpty }
+    room.admit(requests[0].num("id"))
+    let s=hub.register(title:"Web field",size:CGSize(width:400,height:240),interactive:true)!
+    hub.picture(s,jpeg:Data(repeating:9,count:220))
+    await waitFor("Delayed selection image") { client.frames[s] == 1 && client.id > 0 }
+    hub.setAccess(client.id,allowed:true)
+    await waitFor("Delayed selection grant") { client.grant == 2 }
+    var focused=false, selected=false
+    var events=[String]()
+    hub.onInput={ _,_,input in
+        switch input {
+        case .down:
+            events.append("down")
+            return InputResult(receipt:EditReceipt("No focus"){focused})
+        case .drag(let p): events.append(p.x == 0.75 ? "last drag":"old drag")
+        case .up:
+            events.append("up")
+            return InputResult(receipt:EditReceipt("No selection"){selected})
+        case .text(let text): events.append(text)
+        default: events.append("unexpected")
+        }
+        return InputResult()
+    }
+    hub.onCopy={ _,_ in events.append("copy"); return "chosen" }
+    let nonce=String(repeating:"x",count:24)
+    func send(_ op:String, _ data:Message=[:]) {
+        var m:Message=["t":"action","op":op,"s":s,"v":1,"n":1,"grant":client.grant]
+        for (k,v) in data { m[k]=v }
+        client.client.event(m)
+    }
+    client.click(s)
+    for i in 1...45 { send("drag",["x":Double(i)/60,"y":0.65]) }
+    send("up",["x":0.81,"y":0.65])
+    send("copy",["nonce":nonce])
+    for c in "abc" { send("key",["text":String(c)]) }
+    await waitFor("All 51 actions arrived before focus confirmation") { hub.status(client.id)?.actions == 51 }
+    require(events==["down"] && hub.status(client.id)?.coalesced==44,"Motion pressure preserves the last position and all commands")
+    focused=true
+    await waitFor("Release follows the newest drag once") { events==["down","last drag","up"] }
+    require(client.selection == nil,"No premature read of a pending selection")
+    selected=true
+    await waitFor("Pending copy sees the confirmed selection before later typing") {
+        events==["down","last drag","up","copy","a","b","c"] &&
+        client.selection?.str("text")=="chosen" && client.selection?.str("nonce")==nonce
+    }
+    require(hub.status(client.id)?.accepted==7,"Intermediate drag samples never inflate the acceptance count")
+    focused=false
+    client.click(s)
+    send("copy",["nonce":nonce])
+    send("key",["text":"X"])
+    send("reset")
+    await waitFor("Blur reached the owner") { hub.status(client.id)?.actions == 54 && events.count==8 }
+    try await Task.sleep(for:.milliseconds(60))
+    focused=true
+    try await Task.sleep(for:.milliseconds(90))
+    require(events.count==8 && events.last=="down","Blur cancels both delayed copy and typing")
+
+    // A quick click in a second field of the same window must not discard
+    // the last letters of the first while its renderer confirms focus.
+    focused=false
+    events.removeAll()
+    client.click(s)
+    send("up",["x":0.6,"y":0.6])
+    for c in "ok" { send("key",["text":String(c)]) }
+    send("down",["x":0.25,"y":0.38])
+    send("up",["x":0.25,"y":0.38])
+    send("key",["text":"Z"])
+    await waitFor("A second field click arrived while the first was pending") { hub.status(client.id)?.actions==61 }
+    require(events==["down"],"A fast click in the same window waits for preceding edits")
+    focused=true
+    await waitFor("Typing and clicking a second field stay in wire order") {
+        events==["down","up","o","k","down","up","Z"]
+    }
 }

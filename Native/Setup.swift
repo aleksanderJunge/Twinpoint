@@ -74,10 +74,10 @@ struct Setup: View {
             }
             .padding(24).frame(width:424).fixedSize(horizontal:true,vertical:true)
         }
-        .task {
+        .task(id:app.checkingAccess || app.step == .permissions) {
             while !Task.isCancelled {
                 app.permissionTick()
-                let waiting=app.checkingAccess || app.step == .permissions || app.verification.access?.ready != true
+                let waiting=app.checkingAccess || app.step == .permissions
                 try? await Task.sleep(for:.milliseconds(waiting ? 400:1500))
             }
         }

@@ -112,7 +112,7 @@ private final class DragSample:NSView {
     private func publish() {
         if pageReady && !reading && (!webPassed || !editorPassed) {
             reading=true
-            page.evaluateJavaScript("[changed && field.value==='Hello', edited && editor.textContent==='Hello']") { [weak self] value,_ in
+            page.evaluateJavaScript("[changed && field.value==='Hello', edited && editor.textContent==='Hello world']") { [weak self] value,_ in
                 self?.reading=false
                 guard let flags=value as? [Bool],flags.count==2 else { return }
                 self?.webPassed=flags[0]

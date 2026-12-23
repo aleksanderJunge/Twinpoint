@@ -1,71 +1,63 @@
-Twinpoint 0.5.1     •     Mac to Mac
-Apple silicon or Intel, macOS 15.2 or later
+Twinpoint 0.5.2  ·  Mac to Mac
+Apple silicon or Intel  ·  macOS 15.2 or later
 
-Unzip Twinpoint-Mac.zip. Put Twinpoint.app in a writable Applications
-folder and open it. Closing the panel leaves your session running.
-Use the Dock, the pointer menu → Show Twinpoint or ⌘0 to reopen it.
+Set up both Macs
+    Quit the previous version between sessions. Put Twinpoint.app in
+    Applications and use that same copy each time. Open it on both Macs.
+    This release is ad-hoc signed and lacks Apple notarization.
+    macOS may block it or ask you to approve this copy after an update.
 
-First launch
-    Open Share or Join. You can join without control permission.
-    To allow interaction with your windows, accept the macOS request.
-    Enable Twinpoint in Privacy & Security if prompted, then come back.
-    Twinpoint checks access automatically. You can share view only.
-    macOS asks for Local Network during local connections and lets you
-    choose individual windows when you share.
-
-Try it alone
-    Choose Try on this Mac → Open Examples.
-    Edit a field or drag the circle in a copy. Watch its original change.
-    Close a copy and reopen it from the pointer menu.
-    The separate Examples/Window Lab.app provides disposable documents
-    for testing control of another app. Press ⌘N to add a document.
+    You can join, view or try the built-in examples without control
+    permission. Only the Mac sharing a window needs to enable control
+    if the other person will edit it. Enable Twinpoint only.
+    A separate “Twinpoint Typing Check” entry can stay off.
 
 Try it together
-    Install 0.5.1 on both Macs and create a fresh invite.
-    Choose Share → Create Invite. For the same Wi-Fi, select Local.
-    Send the invite privately. Your guest chooses Join. If they see
-    Copy Reply, have them send it back for you to paste in Guest reply.
-    Choose Connect. Compare the six digits before admitting the guest.
-    Select a window in the macOS picker. Add more from the pointer menu.
+    Choose Share, select a connection and create a fresh invite.
+    Use Local on the same Wi-Fi or Ethernet, or Internet between homes.
+    Send the invite privately. Your guest enters it under Join.
+    If Copy Reply appears, have them send it back. Paste it into Guest
+    reply and choose Connect. Compare the six digits before admission.
 
-Share back
-    As a guest, press Share Window in Twinpoint. Only your inviter sees
-    that window. Choose Allow Interaction to give them control too.
-    Stop Sharing closes your outgoing copies and keeps the
-    session connected. Everyone keeps control of their own windows.
+    View Only lets the guest point. Allow Interaction lets them edit,
+    copy selected text and operate supported controls in all windows
+    you share with them in this session. Choose it only for people
+    you trust. If asked, enable Twinpoint in System Settings and return
+    within 90 seconds. The app resumes the same request automatically.
 
-Interaction
-    View Only lets the other person point. Allow Interaction also lets
-    them change data, copy selected text and use supported controls in
-    windows you share with them. Only grant access to people you trust.
-    Use the pointer menu to change access or stop sharing.
-    Click a field before typing. Keep the copy active on your Mac.
-    Supported controls can work behind other apps on the owner's Mac.
-    Keep the whole path of a drag visible. Some apps still need focus.
+    macOS handles Local Network separately and asks you to pick each
+    window. Revoke interaction or stop sharing from the pointer menu.
+    A guest can also share a window back privately with the inviter.
 
-If you see the pointer but clicks or typing fail
-    On the Mac sharing the window, confirm Allow Interaction.
-    Permissions → Test in a Sample Window checks seven controls locally.
-    This test is optional and opens a temporary window.
-    Open Interaction Report on both Macs and try a harmless edit.
-    Compare the counts and the owner's last refusal.
-    In Preview, use Text Selection on a PDF with selectable text.
-    In Signal and other web-based apps, try a search field first.
-    Some editors require the owner to click the field once.
-    Guide.md explains which actions can be verified.
+Test a window
+    For a safe first try, open Examples/Window Lab.app on the owner’s
+    Mac. Share that window. Click the checkbox, double-click a word,
+    drag over the project name and type “Shared draft”. Check the
+    original together. Try the same steps in the intended app.
 
-Dock icons
-    Each remote window has a Dock icon with a small Twinpoint badge.
-    Close a copy with ⌘W. Reopen it from the Twinpoint pointer menu.
+    A brief green ring in your copy means the owner’s Twinpoint
+    accepted your click. Check the app for the actual result.
+    Keep the copy active for typing. Keep a drag’s whole path visible.
+    Passwords, dialogs and some custom editors cannot be controlled.
 
-Updates
-    New signed versions download automatically. Twinpoint checks the
-    signature and installs when you quit with ⌘Q. Closing the panel
-    leaves it running. Turn off Install Updates on Quit in the menu
-    to disable automatic checks and downloads for future releases.
+If the pointer moves but the app doesn’t respond
+    Check Allow Interaction for the right person on the owner’s Mac.
+    Open Interaction Report on both ends. Look at Last refusal.
+    Permissions → Test in a Sample Window is optional. It briefly
+    opens a disposable window. It uses Twinpoint’s existing access.
+    If only certain drags fail, check Permissions → Allow Pointer.
+    Some apps need the owner to focus the original once. For a PDF,
+    use Text Selection on selectable text. In a chat app, compare
+    search with an unsent draft. See Guide.md for more detail.
 
-Read Guide.md for permissions, limits, troubleshooting and privacy.
-This prototype is ad-hoc signed without Apple notarization. macOS may
-block downloads or require you to re-approve control after an update.
+Try it alone
+    Choose Try on this Mac → Open Examples. Use the copies to edit
+    the two originals. No invitation or control permission is needed.
 
-https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.1
+Windows and updates
+    Closing the panel leaves your session running. Use the Dock,
+    pointer menu → Show Twinpoint or ⌘0 to reopen it. Close a copy
+    with ⌘W. Its original stays open. End Session stops all sharing.
+    Twinpoint keeps the project’s signed update feed. To opt out of
+    future automatic checks, turn off Install Updates on Quit in the
+    pointer menu. Use ⌘Q to quit the main application.

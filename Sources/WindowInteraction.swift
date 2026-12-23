@@ -11,9 +11,19 @@ enum WidgetKind { case button, text, slider, canvas, unavailable }
 final class TextCaret {
     let selectWord:Bool
     init(selectWord:Bool = false) { self.selectWord=selectWord }
+    // Selection direction is lost in an NSRange. Retain its fixed end
+    // only while it is still a boundary of the verified range.
     private var anchor: (Data, NSRange)?
-    func clear() { anchor = nil }
-    func remember(_ range:NSRange, digest:Data) { anchor = (digest,range) }
+    private(set) var fixedEnd:Int?
+    private(set) var isPrivate=false
+    var webSpaces=WebSpaces()
+    func clear() { anchor = nil; fixedEnd=nil; isPrivate=false; webSpaces=WebSpaces() }
+    func remember(_ range:NSRange, digest:Data, fixed:Int?=nil, privateOnly:Bool=false) {
+        if anchor?.0 != digest { webSpaces=WebSpaces() }
+        anchor = (digest,range)
+        fixedEnd = fixed == NSMaxRange(range) ? NSMaxRange(range) : range.location
+        isPrivate=privateOnly
+    }
     func range(for digest:Data) -> NSRange? { anchor?.0 == digest ? anchor?.1 : nil }
     var active:Bool { anchor != nil }
 }
@@ -33,10 +43,12 @@ protocol WindowSurface {
     func scroll(_ element: Element, at: CGPoint, amount: Int) -> Bool
     func gesture(_ element: Element, points: [CGPoint], clicks: Int) -> Bool
     var gestureFailure: String? { get }
+    var documentCopy:(() -> String?)? { get }
 }
 
 extension WindowSurface {
     var gestureFailure: String? { nil }
+    var documentCopy:(() -> String?)? { nil }
     func permitsHeaderField(_ element:Element, at point:CGPoint) -> Bool { false }
     func press(_ element: Element, at point: CGPoint) -> Bool { press(element) }
 }
@@ -48,10 +60,14 @@ final class WindowInteraction<Surface: WindowSurface> {
         let start: CGPoint
         var path: [CGPoint]
         let when: TimeInterval
+        let double:Bool
     }
     private var drag = [Int:Drag]()
     private var fields = [Int:(element:Surface.Element,caret:TextCaret)]()
-    private var taps = [Int:(TimeInterval,CGPoint)]()
+    private var documents=[Int:() -> String?]()
+    private var taps = [Int:(when:TimeInterval,point:CGPoint,element:Surface.Element)]()
+    private let clock:()->TimeInterval
+    init(clock:@escaping ()->TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.clock=clock }
     private let blocked = "Click inside the selected window. Title bars, dialogs and protected controls are unavailable."
     private let unsupported = "This control doesn’t support editing through macOS Accessibility."
     private let front = "Bring the shared app to the front on the host Mac for this gesture."
@@ -59,19 +75,23 @@ final class WindowInteraction<Surface: WindowSurface> {
     func reset(_ id: Int) {
         drag[id] = nil
         fields[id] = nil
+        documents[id] = nil
         taps[id] = nil
     }
     func clear() {
         drag.removeAll()
         fields.removeAll()
+        documents.removeAll()
         taps.removeAll()
     }
 
+    func selectedDocumentText(for id:Int) -> String? { documents[id]?() }
     func selectedField(for id: Int) -> Surface.Element? { fields[id]?.element }
+    func caret(for id:Int) -> TextCaret? { fields[id]?.caret }
 
     func apply(_ input: WindowInput, by id: Int, to surface: Surface) -> String? {
         let bounds=surface.bounds
-        let now=ProcessInfo.processInfo.systemUptime
+        let now=clock()
         for actor in Array(drag.keys) {
             if let gesture=drag[actor],now-gesture.when>=12{reset(actor)}
         }
@@ -83,8 +103,10 @@ final class WindowInteraction<Surface: WindowSurface> {
         switch input {
         case .reset: reset(id);return nil
         case .down(let p,let word):
+            let prior=taps.removeValue(forKey:id)
             drag[id]=nil
             fields[id]=nil
+            documents[id]=nil
             guard let q=local(p,allowField:true) else {return blocked}
             guard let element=surface.hit(q) else {return "The app didn’t expose a safe control at this point."}
             let kind=surface.kind(element)
@@ -104,7 +126,14 @@ final class WindowInteraction<Surface: WindowSurface> {
                 fields[id]=(element,caret)
             }
             if kind == .slider && !surface.adjust(element,to:q) {return unsupported}
-            drag[id]=Drag(element:element,kind:kind,start:q,path:[q],when:now)
+            // Network jitter can separate two presses which AppKit already
+            // classified as a double click. Still require a successful first
+            // click on this same element, close in space and time.
+            let double=kind == .canvas && prior.map {
+                (0..<(word ? 1.5 : 0.43)).contains(now-$0.when) &&
+                hypot(q.x-$0.point.x,q.y-$0.point.y)<4 && surface.same(element,$0.element)
+            } == true
+            drag[id]=Drag(element:element,kind:kind,start:q,path:[q],when:now,double:double)
             return nil
         case .drag(let p), .up(let p):
             guard var d=drag[id] else{return nil}
@@ -119,9 +148,16 @@ final class WindowInteraction<Surface: WindowSurface> {
             case .text:
                 guard let field=fields[id], surface.same(field.element,d.element),
                       q.y >= bounds.minY+36 || surface.permitsHeaderField(d.element,at:q) else { reset(id);return blocked }
-                if moved && !surface.select(d.element,from:d.start,to:q,caret:field.caret) {
-                    reset(id)
-                    return surface.gestureFailure ?? "This app couldn’t select that text. Keep the drag inside the same text field."
+                // Returning to the anchor must collapse the selection.
+                // Releasing at the last sample needs no second AX write.
+                let last=d.path.last ?? d.start
+                let endpoint=moved ? q : d.start
+                if endpoint != last {
+                    guard surface.select(d.element,from:d.start,to:endpoint,caret:field.caret) else {
+                        reset(id)
+                        return surface.gestureFailure ?? "This app couldn’t select that text. Keep the drag inside the same text field."
+                    }
+                    if !end { d.path=[endpoint]; drag[id]=d }
                 }
             case .button:
                 if !end {return nil}
@@ -134,19 +170,20 @@ final class WindowInteraction<Surface: WindowSurface> {
                 // Don't hold a synthetic mouse button while waiting on a
                 // network. Commit one bounded gesture on release, or discard
                 // the whole gesture on blur, expiry, a resize or a disconnect.
-                if let last=d.path.last, hypot(last.x-q.x,last.y-q.y)>2 { d.path.append(q) }
+                if let last=d.path.last, hypot(last.x-q.x,last.y-q.y)>2 || (end && d.path.count>1 && q != last) {
+                    d.path.append(q)
+                }
                 if !end {
                     if d.path.count>40 { d.path = d.path.enumerated().compactMap { $0.offset%2==0 ? $0.element:nil } }
                     drag[id]=d
                     return nil
                 }
-                let previous=taps[id]
-                let double=previous.map{ now-$0.0<0.43 && hypot(d.start.x-$0.1.x,d.start.y-$0.1.y)<4 } ?? false
-                taps[id]=nil
+                let double=d.double && d.path.count==1
                 guard surface.gesture(d.element,points:d.path,clicks:double ? 2:1) else {
                     return surface.gestureFailure ?? front
                 }
-                if d.path.count==1 && !double { taps[id]=(now,q) }
+                documents[id]=surface.documentCopy
+                if d.path.count==1 && !double { taps[id]=(now,q,d.element) }
             case .unavailable: return blocked
             }
             return nil

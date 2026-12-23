@@ -152,7 +152,7 @@ import SwiftUI
         let web=point(130,252)
         await test("Web input","web",[.down(web),.up(web),.text("Hello")])
         let editor=point(130,194)
-        await test("Web editor","editor",[.down(editor),.up(editor),.text("Hello")])
+        await test("Web editor","editor",[.down(editor),.up(editor),.text("Hello"),.text(" "),.text("world")])
         guard token == generation else { return }
         if !AXIsProcessTrusted() { status="Window control is off." }
         else if results.count != 7 { status="The sample closed before the checks finished." }

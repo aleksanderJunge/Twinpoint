@@ -64,12 +64,8 @@ enum NativeTicket {
     }
     private var pendingControl:PendingControl?
     var waitingForControl:Bool { pendingControl != nil }
-    private var promptOnLaunch=false
     private var requestOnSheet=false
-    private static let reviewedKey = "permissions.reviewed.v3"
     private static let controlKey = "permissions.hadControl"
-    private static let checkedBuildKey = "permissions.checkedBuild"
-    private static var build:String { Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "" }
     private var addresses = [[String:String]]()
     private(set) var room: HostRoom?
     private(set) var guest: GuestRoom?
@@ -137,15 +133,8 @@ enum NativeTicket {
             self.updateStatus()
         }
         updates.onManualResult = { [weak self] result in self?.showUpdateResult(result) }
-        let defaults=UserDefaults.standard
-        let current=HostAccess.current()
+        // A viewer, an example session and a view-only owner need no AX prompt.
         verification.refresh()
-        promptOnLaunch=current.shouldPromptOnLaunch(reviewed:defaults.bool(forKey:Self.reviewedKey),
-            hadControl:previouslyEnabled,changedBuild:defaults.string(forKey:Self.checkedBuildKey) != Self.build)
-        if !promptOnLaunch {
-            defaults.set(true,forKey:Self.reviewedKey)
-            defaults.set(Self.build,forKey:Self.checkedBuildKey)
-        }
         startUpdates()
         showPanel()
         #endif
@@ -407,20 +396,14 @@ enum NativeTicket {
 
     func permissionTick() {
         guard let panel, panel.isVisible, !panel.isMiniaturized,
-              step == .start || step == .permissions || checkingAccess else { return }
+              (step == .start && !joinMode) || step == .permissions || checkingAccess else { return }
         verification.refresh()
         guard NSApp.isActive, (panel.attachedSheet ?? panel).isKeyWindow else { return }
         if checkingAccess && panel.attachedSheet == nil { return }
-        if (promptOnLaunch && step == .start && !joinMode) || (checkingAccess && requestOnSheet) {
-            promptOnLaunch=false
+        if checkingAccess && requestOnSheet {
             requestOnSheet=false
-            #if !NATIVE_TEST
-            UserDefaults.standard.set(true,forKey:Self.reviewedKey)
-            UserDefaults.standard.set(Self.build,forKey:Self.checkedBuildKey)
-            #endif
-            verification.request()
+            if let intent=pendingControl, validConsent(intent) { verification.request() }
         }
-        verification.followGrant()
         verification.verifyWhenReady(in:panel)
         #if !NATIVE_TEST
         if verification.access?.accessibility == true && !previouslyEnabled {

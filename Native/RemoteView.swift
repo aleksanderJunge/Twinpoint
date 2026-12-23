@@ -20,6 +20,11 @@ final class RemoteView: NSView, NSTextInputClient {
     private var scroll: CGFloat = 0
     private var marked = ""
     private var caret = CGPoint.zero
+    private var pendingClick:(token:Int,point:CGPoint,when:TimeInterval)?
+    private var ring:NSView?
+    #if NATIVE_TEST
+    var showingClick:Bool { ring != nil }
+    #endif
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -127,6 +132,7 @@ final class RemoteView: NSView, NSTextInputClient {
         needsDisplay = true
     }
     func cancelGesture() {
+        clearClick()
         dragging = false
         scroll = 0
         if !marked.isEmpty { marked = ""; inputContext?.discardMarkedText(); label.isHidden = true }
@@ -193,7 +199,46 @@ final class RemoteView: NSView, NSTextInputClient {
     override func mouseEntered(with event: NSEvent) { remote?.pointer(exposed(event)) }
     override func mouseExited(with event: NSEvent) { if !dragging { remote?.pointer(nil) } }
 
+    // A small ring in the copy means the release passed the owner's
+    // checks. A late, unrelated or unsolicited response cannot draw it.
+    private func clearClick() {
+        pendingClick=nil
+        ring?.removeFromSuperview()
+        ring=nil
+    }
+    func confirmClick(_ token:Int) {
+        guard let pending=pendingClick,pending.token==token else { return }
+        pendingClick=nil
+        let center=location(pending.point)
+        guard remote?.interactive==true,remote?.hidden==false,visibleImage.contains(center),
+              ProcessInfo.processInfo.systemUptime-pending.when<1.5 else { return }
+        let mark=NSView(frame:CGRect(x:center.x-9,y:center.y-9,width:18,height:18))
+        mark.setAccessibilityElement(false)
+        mark.wantsLayer=true
+        mark.layer?.cornerRadius=9
+        mark.layer?.borderWidth=2
+        mark.layer?.borderColor=NSColor(srgbRed:0.02,green:0.55,blue:0.47,alpha:1).cgColor
+        mark.layer?.backgroundColor=NSColor.white.withAlphaComponent(0.32).cgColor
+        addSubview(mark)
+        ring=mark
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade=CABasicAnimation(keyPath:"opacity")
+            fade.fromValue=1
+            fade.toValue=0
+            fade.duration=0.32
+            fade.isRemovedOnCompletion=false
+            fade.fillMode = .forwards
+            mark.layer?.add(fade,forKey:"ack")
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.32) { [weak self,weak mark] in
+            guard let self, let mark, self.ring===mark else { return }
+            mark.removeFromSuperview()
+            self.ring=nil
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        clearClick()
         guard let p = point(event) else { return }
         if event.modifierFlags.contains(.control) { rightMouseDown(with:event); return }
         window?.makeFirstResponder(self)
@@ -213,7 +258,14 @@ final class RemoteView: NSView, NSTextInputClient {
         guard dragging else { return }
         dragging = false
         guard let p = point(event) else { remote?.action("reset"); remote?.pointer(nil); return }
-        remote?.action("up",["x":p.x,"y":p.y])
+        var release:Message=["x":p.x,"y":p.y]
+        let local=location(p)
+        if remote?.interactive==true,hypot(local.x-caret.x,local.y-caret.y)<=4 {
+            let token=Int.random(in:1...Int(Int32.max))
+            pendingClick=(token,p,ProcessInfo.processInfo.systemUptime)
+            release["click"]=token
+        }
+        remote?.action("up",release)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -252,10 +304,21 @@ final class RemoteView: NSView, NSTextInputClient {
     }
     override func selectAll(_ sender: Any?) { key(.all) }
 
+    #if OFFSCREEN_TEST
+    // The offscreen target can model a key window for its own local
+    // responder only. No ordering, system input or activation is involved.
+    var fixtureFocus=false
+    #endif
+    private var hasKeyboardFocus:Bool {
+        guard let window, window.firstResponder === self, !window.isMiniaturized else { return false }
+        #if OFFSCREEN_TEST
+        if fixtureFocus { return !window.isVisible && !window.isKeyWindow && !NSApp.isActive }
+        #endif
+        return window.isKeyWindow && window.isVisible
+    }
     private var canType:Bool {
-        guard let window, let remote else { return false }
-        return window.isKeyWindow && window.firstResponder === self && window.isVisible &&
-            !window.isMiniaturized && remote.interactive && !remote.hidden
+        guard let remote else { return false }
+        return hasKeyboardFocus && remote.interactive && !remote.hidden
     }
 
     private func key(_ edit: WindowEdit, shift: Bool = false) {
@@ -263,7 +326,7 @@ final class RemoteView: NSView, NSTextInputClient {
         remote?.action("key",["k":edit.rawValue,"shift":shift])
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.isKeyWindow == true, window?.firstResponder === self,
+        guard hasKeyboardFocus, event.window == nil || event.window === window,
               event.modifierFlags.intersection([.command,.control,.option]) == .command else { return false }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "a": selectAll(nil)

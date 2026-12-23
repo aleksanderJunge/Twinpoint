@@ -2,17 +2,17 @@
 
 Share individual Mac windows with a friend. Work in your own apps as usual. Their copies open beside their apps, each with a Dock icon and a small Twinpoint badge. You each have a pointer, and **either of you can share a window**.
 
-**[Download Twinpoint 0.5.1 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.1/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.1) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
+**[Download Twinpoint 0.5.2 for Mac](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.2/Twinpoint-Mac.zip)** · [Release notes](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.5.2) · [User guide](docs/windows.md) · [Build and test](DEVELOPMENT.md)
 
 ![A guest window with the other person’s green pointer over the Window Lab sample](docs/native-window.png)
 
-**Upgrading from 0.4** — Download the Mac ZIP once on each Mac. Quit the old app between sessions, unzip the download, and move Twinpoint.app to a writable Applications folder. Open that copy and create a fresh invitation. Earlier 0.4 clients can join for one-way sharing.
+**Upgrading** — Quit the old app between sessions. Install the included copy on both Macs for click acknowledgments and smaller updates during typing. Earlier clients can still receive full images. Open the new copy and create a fresh invitation.
 
 ## Share with a friend
 
-1. Open Twinpoint on both Macs. The Mac sharing a window needs control access for interaction. Respond to the system prompt and return to Twinpoint. It checks automatically. You can join as a viewer without enabling control.
+1. Open Twinpoint on both Macs. Joining, trying the built-in examples and view-only sharing need no window control permission.
 2. Choose **Share** and create an invite. Send it privately. Your guest chooses **Join**. If they receive a reply code, have them send it back for you to paste into Twinpoint.
-3. Compare the six digits before admitting your guest. **View Only** lets them point. **Allow Interaction** also lets them change data and copy selected text in supported controls.
+3. Compare the six digits before admitting your guest. **View Only** lets them point. **Allow Interaction** lets them change data and copy selected text in supported controls. If prompted, the owner enables **Twinpoint** in System Settings, then returns to the app. A separate Typing Check permission is unnecessary.
 4. Choose the exact window in the macOS picker. Add more through the Twinpoint pointer menu. Guests see the windows you choose, including ones you add later.
 5. To go the other way, the guest chooses **Share Window** in their connected panel. Only the inviter receives these windows. The guest controls the separate **Allow Interaction** and **Stop Sharing** buttons.
 
@@ -44,6 +44,6 @@ Starting with 0.5.0, Twinpoint automatically checks the latest stable GitHub rel
 
 ## Compatibility
 
-Apple silicon and Intel, **macOS 15.2 or later**. The apps are ad-hoc signed and lack Apple notarization. macOS may block a download or require you to re-approve control after an update. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.1/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
+Apple silicon and Intel, **macOS 15.2 or later**. This build is ad-hoc signed and lacks Apple notarization. macOS may block a download or require renewed control approval after an update. [Verify the checksums](https://github.com/aleksanderJunge/Twinpoint/releases/download/v0.5.2/SHA256SUMS.txt) or [build locally](DEVELOPMENT.md).
 
 [Twinpoint 0.3](https://github.com/aleksanderJunge/Twinpoint/releases/tag/v0.3.0) remains available for the board, offline Linux desktop and Windows/Linux guests. [0.3 guide](docs/guide.md) · [0.5 test coverage](docs/windows.md#verification)

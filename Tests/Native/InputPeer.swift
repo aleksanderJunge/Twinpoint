@@ -9,7 +9,9 @@ import AppKit
     private(set) var code = ""
     private(set) var viewerPID = 0
     private(set) var visibleFrames = 0
+    private(set) var lastFrame = 0
     private(set) var controlled = false
+    private(set) var confirmedClicks=0
     private(set) var received=[InputEffect:Int]()
     var pid:pid_t { child.processIdentifier }
 
@@ -30,7 +32,9 @@ import AppKit
             case "frame":
                 self.viewerPID=packet.num("pid")
                 self.visibleFrames += 1
+                self.lastFrame=packet.num("n")
             case "feedback":
+                if packet.num("click")>0 { self.confirmedClicks += 1 }
                 if let effect=InputEffect(rawValue:packet.str("effect")) {
                     self.received[effect,default:0] += 1
                 }
@@ -100,7 +104,7 @@ import AppKit
             transmit(message)
             if message.str("t") == "seen",let viewer=self?.windows?.copies[message.num("s")],
                viewer.ready, let pid=viewer.process?.processIdentifier {
-                self?.send(["t":"frame","pid":Int(pid)])
+                self?.send(["t":"frame","pid":Int(pid),"n":message.num("n")])
             }
         }
         guest.sendUI = { [weak self] message in

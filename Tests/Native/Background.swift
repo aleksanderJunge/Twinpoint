@@ -25,6 +25,21 @@ import ApplicationServices
     require(totals.lastIssue == .permission,"The viewer retains the reason after a notice fades")
     totals.warning("a peer-controlled string")
     require(totals.lastIssue == nil && totals.warnings == 2,"Unknown refusal strings never reach a copied report")
+    let setup=WindowTarget.AccessibilitySetup()
+    setup.electron=true
+    var attempts=0
+    for time in [1.0,1.1,1.7,2.0,3.0] {
+        setup.enable(now:time) { attempts+=1; return .cannotComplete }
+        if time==1.7 { require(attempts==1,"Do not hammer a busy web renderer") }
+    }
+    require(attempts==2,"Only one later attempt to enable a busy Electron accessibility tree")
+    for status in [AXError.success,.attributeUnsupported,.apiDisabled,.failure] {
+        let fixed=WindowTarget.AccessibilitySetup()
+        fixed.electron=true
+        var count=0
+        for time in [1.0,2.0,3.0] { fixed.enable(now:time) { count+=1; return status } }
+        require(count==1,"A completed or denied accessibility setup never repeats")
+    }
     let web = "AXWebArea"
     let press = [kAXPressAction]
     let label = [kAXStaticTextRole,kAXGroupRole,web]

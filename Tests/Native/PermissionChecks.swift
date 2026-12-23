@@ -1,15 +1,6 @@
 import AppKit
 
 @MainActor func permissionLogicChecks() {
-    let missing=HostAccess(accessibility:false,pointer:false),ready=HostAccess(accessibility:true,pointer:true)
-    require(missing.shouldPromptOnLaunch(reviewed:false,hadControl:false,changedBuild:true),
-            "First run uses the native request with no checklist")
-    require(!missing.shouldPromptOnLaunch(reviewed:true,hadControl:false,changedBuild:true) &&
-            !missing.shouldPromptOnLaunch(reviewed:true,hadControl:true,changedBuild:false),
-            "No repeated startup requests for viewers or the same build")
-    require(missing.shouldPromptOnLaunch(reviewed:true,hadControl:true,changedBuild:true) &&
-            !ready.shouldPromptOnLaunch(reviewed:true,hadControl:true,changedBuild:true),
-            "One new request after an update loses a previous grant")
     var calls = 0
     func postCheck() -> Bool { calls += 1; return true }
     require(!ControlPermission.pointerAllowed(trusted:false,preflight:postCheck) && calls == 0,
@@ -20,14 +11,22 @@ import AppKit
     var access = HostAccess(accessibility:false,pointer:false)
     var prompts=[HostAccess]()
     let requests=HostVerification(prompt:{prompts.append($0)}, read:{ access })
+    requests.refresh()
+    requests.verifyWhenReady(in:nil)
+    requests.returnedFromSettings()
+    requests.refresh()
+    require(prompts.isEmpty,"Opening or revisiting the app never requests control")
     requests.request()
     requests.request()
     require(prompts == [access] && requests.needsSettings,"Repeated requests do not re-prompt macOS")
     access=HostAccess(accessibility:true,pointer:false)
     requests.refresh()
-    requests.followGrant()
-    requests.followGrant()
-    require(prompts.count==2 && prompts.last==access,"One follow-up pointer prompt only after the Accessibility grant")
+    requests.request()
+    requests.verifyWhenReady(in:nil)
+    require(prompts.count==1 && !requests.needsSettings,"A delayed control grant never chains another prompt")
+    requests.request(pointer:true)
+    requests.request(pointer:true)
+    require(prompts.count==2 && prompts.last==access,"Pointer recovery requires its own local action and never repeats")
     access=HostAccess(accessibility:false,pointer:false)
     let check = HostVerification(read:{ access })
     check.verify(in:nil)

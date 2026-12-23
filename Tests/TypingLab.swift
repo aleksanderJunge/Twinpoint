@@ -13,11 +13,22 @@ final class LabelAction:NSView {
     }
 }
 
+#if OFFSCREEN_TEST
+final class HiddenLabWindow:NSWindow {
+    override func order(_ place:NSWindow.OrderingMode, relativeTo otherWin:Int) {
+        if place == .out { super.order(place,relativeTo:otherWin) }
+    }
+    override func makeKeyAndOrderFront(_ sender:Any?) {}
+    override func orderFrontRegardless() {}
+}
+#else
+typealias HiddenLabWindow = NSWindow
+#endif
 #if !NATIVE_TEST
 @main
 #endif
 @MainActor final class TypingLab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
-    let window = NSWindow(contentRect:NSRect(x:80,y:120,width:500,height:440),
+    let window = HiddenLabWindow(contentRect:NSRect(x:80,y:120,width:500,height:440),
                           styleMask:[.titled,.fullSizeContentView], backing:.buffered,defer:false)
     let field = NSTextField(frame:NSRect(x:18,y:340,width:460,height:30))
     let editor = NSTextView(frame:NSRect(x:18,y:224,width:460,height:96))
@@ -80,7 +91,14 @@ final class LabelAction:NSView {
         labelAction.setAccessibilityLabel("Sample action")
         for v in [field, editor, search, secure, toggle, labelAction, web] as [NSView] { window.contentView!.addSubview(v) }
         window.initialFirstResponder = nil
+        #if OFFSCREEN_TEST
+        window.alphaValue=0
+        window.ignoresMouseEvents=true
+        window.setAccessibilitySubrole(.standardWindow)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #else
         window.orderFrontRegardless()
+        #endif
         window.makeFirstResponder(nil)
         let html = """
             <!doctype html><meta charset="utf-8">

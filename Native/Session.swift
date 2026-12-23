@@ -102,39 +102,61 @@ final class WindowFeed {
     private struct Delivery {
         let number: Int
         let size: Int
+        let sentAt:TimeInterval
         var supersededAt: TimeInterval?
     }
     private var queued = [Int:ImagePacket]()
+    private var acceptsBands=Set<Int>()
     private var order = [Int]()
-    private var pending = [Int:Delivery]()
+    // Interoperate with older viewers that can decode only one frame.
+    // Even capable viewers fall back to one on a slow or congested link.
+    private var pipelined = Set<Int>()
+    private var pending = [Int:[Delivery]]()
     private var displayed = [Int:Delivery]()
     private(set) var paused = Set<Int>()
     private var bytes = 0
+    private(set) var sentFrames=0
+    private(set) var sentBands=0
+    private(set) var sentBytes=0
+    func supportsBands(_ id:Int) -> Bool { acceptsBands.contains(id) }
     private let write: (Data) -> Void
 
     init(write: @escaping (Data) -> Void) { self.write = write }
 
     // Only the first newer image starts the clock. A still document can
     // remain current indefinitely. A late ACK can't revive an obsolete view.
-    func offer(_ frame: ImagePacket, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func offer(_ frame: ImagePacket, band:ImagePacket?=nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let id = frame.surface
         guard !paused.contains(id) else { return }
         if let seen = displayed[id], seen.number < frame.number, seen.supersededAt == nil {
             displayed[id]?.supersededAt = now
         }
-        if let sent = pending[id], sent.number < frame.number, sent.supersededAt == nil {
-            pending[id]?.supersededAt = now
+        if let sent = pending[id] {
+            for i in sent.indices where sent[i].number < frame.number && sent[i].supersededAt == nil {
+                pending[id]?[i].supersededAt = now
+            }
         }
         if queued[id] == nil { order.append(id) }
-        queued[id] = frame
-        flush()
+        let prior=pending[id]?.last?.number ?? displayed[id]?.number
+        if let band, acceptsBands.contains(id), prior == frame.number-1,
+           band.number==frame.number, band.surface==id, band.version==frame.version {
+            queued[id]=band
+        } else { queued[id]=frame }
+        flush(now:now)
     }
 
-    func acknowledge(_ id: Int, _ number: Int) {
-        guard pending[id]?.number == number, let sent = pending.removeValue(forKey: id) else { return }
+    func acknowledge(_ id:Int, _ number:Int, pipeline:Bool = false, bands:Bool=false,
+                     now:TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        // The decoder and both transports are ordered. Never grant input
+        // against the second picture until the first is accounted for.
+        guard let sent=pending[id]?.first, sent.number == number else { return }
+        pending[id]?.removeFirst()
         bytes -= sent.size
         displayed[id] = sent
-        flush()
+        if bands { acceptsBands.insert(id) }
+        if pipeline && (0...0.24).contains(now-sent.sentAt) { pipelined.insert(id) }
+        else { pipelined.remove(id) }
+        flush(now:now)
     }
 
     func accepts(_ id: Int, frame: Int, latest: Int, now: TimeInterval) -> Bool {
@@ -145,7 +167,9 @@ final class WindowFeed {
     }
 
     func forget(_ id: Int, pause: Bool = false) {
-        if let old = pending.removeValue(forKey:id) { bytes -= old.size }
+        pipelined.remove(id)
+        acceptsBands.remove(id)
+        for old in pending.removeValue(forKey:id) ?? [] { bytes -= old.size }
         queued[id] = nil
         displayed[id] = nil
         order.removeAll { $0 == id }
@@ -153,15 +177,27 @@ final class WindowFeed {
         flush()
     }
 
-    private func flush() {
-        for id in order {
-            guard pending[id] == nil, let next = queued[id] else { continue }
-            guard next.bytes.count + bytes <= 3_000_000 else { break }
-            order.removeAll { $0 == id }
-            queued[id] = nil
-            pending[id] = Delivery(number:next.number,size:next.bytes.count)
-            bytes += next.bytes.count
-            write(next.bytes)
+    private func flush(now:TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        // Service idle windows before a second frame. Keep the extra
+        // in-flight data small so shared-back input isn't buried in JPEGs.
+        for pass in 0...1 {
+            for id in order {
+                let outstanding=pending[id] ?? []
+                guard outstanding.count == pass, let next=queued[id] else { continue }
+                if let previous=outstanding.first {
+                    guard pipelined.contains(id), now-previous.sentAt <= 0.24,
+                          previous.size+next.bytes.count <= 512_000 else { continue }
+                }
+                guard next.bytes.count + bytes <= 3_000_000 else { return }
+                order.removeAll { $0 == id }
+                queued[id] = nil
+                pending[id,default:[]].append(Delivery(number:next.number,size:next.bytes.count,sentAt:now))
+                bytes += next.bytes.count
+                sentFrames += 1
+                if PictureBand.isBand(next.bytes.dropFirst(ImagePacket.header)) { sentBands += 1 }
+                sentBytes += next.bytes.count
+                write(next.bytes)
+            }
         }
     }
 }
@@ -233,6 +269,7 @@ struct GuestStatus {
     fileprivate(set) var pointers = 0
     fileprivate(set) var actions = 0
     fileprivate(set) var accepted = 0
+    fileprivate(set) var coalesced = 0
     fileprivate var rejection: Rejection?
     fileprivate var reason: String?
     var lastRejection: String? { reason ?? rejection?.rawValue }
@@ -251,6 +288,11 @@ struct InputResult {
     }
 }
 
+private enum ViewerCommand {
+    case input(WindowInput,click:Int?)
+    case copy(String)
+}
+
 private final class Listener {
     let feed: WindowFeed
     var allowed = false
@@ -266,8 +308,25 @@ private final class Listener {
     var pointer: Int?
     var focus: Int?
     var waiting:EditReceipt?
-    var buffered = [(input:WindowInput,time:TimeInterval)]()
+    var buffered = [(command:ViewerCommand,time:TimeInterval)]()
+    var busy:Bool { waiting != nil || !buffered.isEmpty }
+    // An outstanding selection may have dozens of newer drag positions by
+    // the time its readback arrives. Only adjacent samples can supersede
+    // one another. Never discard the release or merge across text or copy.
+    func enqueue(_ command:ViewerCommand, at now:TimeInterval) -> Bool {
+        if case .input(.drag,_) = command, let previous=buffered.last,
+           case .input(.drag,_) = previous.command {
+            buffered[buffered.count-1]=(command,previous.time)
+            status.coalesced += 1
+            return true
+        }
+        guard buffered.count < 64 else { return false }
+        buffered.append((command,now))
+        return true
+    }
+    private(set) var generation=0
     func cancelInput() {
+        generation &+= 1
         waiting = nil
         buffered.removeAll()
         focus = nil
@@ -344,7 +403,9 @@ final class WindowHub {
     private var sequence = [Int:Int]()
     private(set) var surfaces = [Int:Surface]()
     private var hostPointer: Int?
+    var onBandInterest:(Int,Bool)->Void = { _,_ in }
     var onPoint: (Int, Member, CGPoint?) -> Void = { _,_,_ in }
+    var onClick: (Int, Member, CGPoint) -> Void = { _,_,_ in }
     var onClearPointer: (Int, Int) -> Void = { _,_ in }
     var onReset: (Int, Int) -> Void = { _,_ in }
     var onInput: (Int, Int, WindowInput) -> InputResult = { _,_,_ in InputResult("Input is unavailable.") }
@@ -361,6 +422,14 @@ final class WindowHub {
 
     func controls(_ id: Int) -> Bool { peers[id]?.allowed == true }
     func status(_ id: Int) -> GuestStatus? { peers[id]?.status }
+    func delivery(_ id:Int) -> (frames:Int,bands:Int,bytes:Int)? {
+        guard let feed=peers[id]?.feed else { return nil }
+        return (feed.sentFrames,feed.sentBands,feed.sentBytes)
+    }
+
+    private func updateInterest(_ id:Int) {
+        onBandInterest(id,peers.values.contains { $0.feed.supportsBands(id) })
+    }
 
     private func send(_ packet: Message, to id: Int) {
         guard let data = json(packet) else { return }
@@ -389,7 +458,7 @@ final class WindowHub {
         guard let listener = peers.removeValue(forKey:id) else { return }
         listener.cancelInput()
         if let s = listener.pointer { clearPointer(s, who:id) }
-        for s in surfaces.keys { onReset(s,id) }
+        for s in surfaces.keys { onReset(s,id); updateInterest(s) }
         onChange()
     }
 
@@ -459,15 +528,21 @@ final class WindowHub {
             onReset(id,who)
             peer.feed.forget(id, pause:!closing && peer.feed.paused.contains(id))
         }
+        updateInterest(id)
     }
 
-    func picture(_ id: Int, jpeg: Data) {
+    func picture(_ id: Int, jpeg: Data, band:PictureBand?=nil) {
         guard let surface = surfaces[id] else { return }
         let number = (sequence[id] ?? 0) + 1
         guard let frame = ImagePacket(surface:surface, number:number, jpeg:jpeg) else { return }
         latest[id] = frame
         sequence[id] = number
-        for listener in peers.values { listener.feed.offer(frame) }
+        // Retain a complete JPEG for new, paused and lagging viewers.
+        let patch=band.flatMap { value -> ImagePacket? in
+            guard number>1, (value.jpeg.count+PictureBand.header)*4 < jpeg.count*3 else { return nil }
+            return ImagePacket(surface:surface,number:number,jpeg:value.payload)
+        }
+        for listener in peers.values { listener.feed.offer(frame,band:patch) }
     }
 
     private func clearPointer(_ s: Int, who: Int) {
@@ -500,7 +575,9 @@ final class WindowHub {
         guard let surface = surfaces[id], m.num("v") == surface.version else { reject(.changed); return }
         if t == "seen" {
             if m.flag("results") { peer.wantsResults=true }
-            peer.feed.acknowledge(id, m.num("n"))
+            let before=peer.feed.supportsBands(id)
+            peer.feed.acknowledge(id, m.num("n"),pipeline:m.flag("pipeline"),bands:m.flag("bands"))
+            if !before && peer.feed.supportsBands(id) { updateInterest(id) }
             return
         }
         if t == "hidden" || t == "gone" {
@@ -509,6 +586,7 @@ final class WindowHub {
                 if peer.focus == id { peer.cancelInput() }
                 onReset(id,who)
                 peer.feed.forget(id,pause:true)
+                updateInterest(id)
             }
             return
         }
@@ -563,7 +641,10 @@ final class WindowHub {
         }
         if op == "down" {
             peer.blockedSurface=nil
-            if let old = peer.focus, old != id || peer.waiting != nil {
+            // Preserve wire order when a second field in this window is
+            // clicked before the last letters in the first are confirmed.
+            // Moving to another window still cancels the previous queue.
+            if let old = peer.focus, old != id {
                 peer.cancelInput()
                 onReset(old,who)
             }
@@ -578,37 +659,31 @@ final class WindowHub {
             feedback("Click in this window first.",.focus)
             return
         }
+        let command:ViewerCommand
         if op == "copy" {
-            let nonce = m.str("nonce")
-            guard peer.waiting == nil, nonce.utf8.count == 24, let value = onCopy(id,who),
-                  let text = PlainText.valid(value) else {
-                reject(.copy)
-                feedback("Select text in a supported field first.",.selection)
-                return
+            let nonce=m.str("nonce")
+            guard nonce.utf8.count == 24 else { reject(.invalid); return }
+            command = .copy(nonce)
+        } else {
+            let input:WindowInput? = op == "paste" ? PlainText.valid(m.str("text")).map { .text($0) } : WindowInput.parse(m)
+            guard let input else {
+                if peer.focus == id { peer.cancelInput() }
+                reject(.invalid); onReset(id,who); return
             }
-            send(["t":"selection","s":id,"v":surface.version,"grant":peer.grant,"nonce":nonce,"text":text],to:who)
-            peer.status.accepted += 1
-            return
+            let token=m.num("click")
+            command = .input(input,click:op=="up" && (1...Int(Int32.max)).contains(token) ? token:nil)
         }
-        let input: WindowInput?
-        if op == "paste" { input = PlainText.valid(m.str("text")).map { .text($0) } }
-        else { input = WindowInput.parse(m) }
-        guard let input else {
-            if peer.focus == id { peer.cancelInput() }
-            reject(.invalid); onReset(id,who); return
-        }
-        if peer.waiting != nil && peer.focus == id {
-            guard peer.buffered.count < 32 else {
+        if peer.busy && peer.focus == id {
+            guard peer.enqueue(command,at:now) else {
                 reject(.rate)
                 peer.cancelInput()
                 onReset(id,who)
                 feedback("The app is slow to accept input. Click the field again.",.pending)
                 return
             }
-            peer.buffered.append((input,now))
             return
         }
-        apply(input,to:surface,from:who,peer:peer)
+        apply(command,to:surface,from:who,peer:peer)
     }
 
     private func sendWarning(_ message:String,_ issue:InputIssue,_ surface:Surface,_ who:Int,_ peer:Listener) {
@@ -627,8 +702,13 @@ final class WindowHub {
         sendWarning(message,issue,surface,who,peer)
     }
 
-    private func accepted(_ effect:InputEffect?,_ surface:Surface,_ who:Int,_ peer:Listener) {
+    private func accepted(_ effect:InputEffect?,click:Int?,_ surface:Surface,_ who:Int,_ peer:Listener) {
         peer.status.accepted += 1
+        // A private acknowledgment of this viewer’s release. Its location
+        // stays on the viewer. Only the independent effects verify edits.
+        if let click,peer.wantsResults {
+            send(["t":"feedback","s":surface.id,"v":surface.version,"grant":peer.grant,"click":click],to:who)
+        }
         guard let effect else { return }
         peer.status.totals.record(effect)
         // Only a new viewer requests outcome receipts. Older clients already
@@ -639,8 +719,29 @@ final class WindowHub {
         }
     }
 
-    private func apply(_ input:WindowInput,to surface:Surface,from who:Int,peer:Listener) {
+    private func apply(_ command:ViewerCommand,to surface:Surface,from who:Int,peer:Listener) {
+        let input:WindowInput
+        let click:Int?
+        switch command {
+        case .copy(let nonce):
+            guard peer.focus == surface.id, let value=onCopy(surface.id,who),
+                  let text=PlainText.valid(value) else {
+                peer.status.rejection = .copy
+                peer.status.reason = nil
+                sendWarning("Select text in a supported field first.",.selection,surface,who,peer)
+                return
+            }
+            send(["t":"selection","s":surface.id,"v":surface.version,"grant":peer.grant,"nonce":nonce,"text":text],to:who)
+            peer.status.accepted += 1
+            return
+        case .input(let event,let token): input=event; click=token
+        }
         let outcome = onInput(surface.id,who,input)
+        // A ring marks an admitted mouse down, never an untrusted pointer
+        // packet. Only the independent receipts below can verify a change.
+        if outcome.problem == nil, case .down(let point,_) = input, let member=room?.members[who] {
+            onClick(surface.id,member,point)
+        }
         if let message=outcome.problem {
             let fallback:InputIssue
             switch input {
@@ -654,16 +755,16 @@ final class WindowHub {
             onReset(surface.id,who)
         } else if let receipt=outcome.receipt {
             peer.waiting=receipt
-            check(receipt,effect:outcome.effect,for:surface,from:who,peer:peer,deadline:ProcessInfo.processInfo.systemUptime+0.75)
+            check(receipt,effect:outcome.effect,click:click,for:surface,from:who,peer:peer,deadline:ProcessInfo.processInfo.systemUptime+0.75)
         } else {
-            accepted(outcome.effect,surface,who,peer)
+            accepted(outcome.effect,click:click,surface,who,peer)
         }
     }
 
     // Incoming frames, pointer updates and other people keep flowing while
     // this guest waits for the app to acknowledge focus or a text mutation.
     // All buffered actions already passed the grant, frame and input gates.
-    private func check(_ receipt:EditReceipt, effect:InputEffect?, for surface:Surface, from who:Int, peer:Listener, deadline:TimeInterval) {
+    private func check(_ receipt:EditReceipt, effect:InputEffect?, click:Int?, for surface:Surface, from who:Int, peer:Listener, deadline:TimeInterval) {
         DispatchQueue.main.asyncAfter(deadline:.now()+0.012) { [weak self,weak peer,weak receipt] in
             guard let self,let peer,let receipt,peer.waiting === receipt,
                   peer.allowed,peer.focus == surface.id,self.peers[who] === peer,
@@ -677,15 +778,35 @@ final class WindowHub {
                 return
             }
             guard receipt.confirmed() else {
-                self.check(receipt,effect:effect,for:surface,from:who,peer:peer,deadline:deadline)
+                self.check(receipt,effect:effect,click:click,for:surface,from:who,peer:peer,deadline:deadline)
                 return
             }
-            self.accepted(effect,surface,who,peer)
+            self.accepted(effect,click:click,surface,who,peer)
             peer.waiting = nil
-            while peer.waiting == nil && !peer.buffered.isEmpty {
-                let next=peer.buffered.removeFirst()
-                self.apply(next.input,to:surface,from:who,peer:peer)
-            }
+            self.drain(surface,who,peer)
+        }
+    }
+
+    // Return to the run loop between costly AX operations so a local stop
+    // or revoke can preempt a burst. Each callback belongs to one queue.
+    private func drain(_ surface:Surface,_ who:Int,_ peer:Listener) {
+        guard peer.waiting == nil, !peer.buffered.isEmpty, peer.allowed,
+              peer.focus == surface.id, peers[who] === peer, room?.running == true,
+              surfaces[surface.id]?.version == surface.version else { return }
+        let next=peer.buffered.removeFirst()
+        guard ProcessInfo.processInfo.systemUptime-next.time <= 0.8 else {
+            peer.cancelInput()
+            peer.blockedSurface=surface.id
+            onReset(surface.id,who)
+            reportFailure("The app fell behind. Click the field again.",surface,who,peer,issue:.pending)
+            return
+        }
+        apply(next.command,to:surface,from:who,peer:peer)
+        guard peer.waiting == nil, !peer.buffered.isEmpty else { return }
+        let generation=peer.generation
+        DispatchQueue.main.async { [weak self,weak peer] in
+            guard let peer, peer.generation == generation else { return }
+            self?.drain(surface,who,peer)
         }
     }
 }

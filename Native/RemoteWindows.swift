@@ -5,8 +5,25 @@ import UniformTypeIdentifiers
 // All AppKit state lives on the main thread. Each image is decoded away
 // from it, with at most one decode scheduled for a given remote window.
 enum Picture {
-    static func decode(_ packet: ImagePacket) -> CGImage? {
-        let bytes = packet.bytes.dropFirst(ImagePacket.header)
+    static func decode(_ packet: ImagePacket, previous:CGImage?=nil, number:Int=0) -> CGImage? {
+        let payload = packet.bytes.dropFirst(ImagePacket.header)
+        guard PictureBand.isBand(payload) else { return jpeg(payload) }
+        guard let previous, number>0, packet.number==number+1,
+              let band=PictureBand(payload),band.height==previous.height,
+              let strip=jpeg(band.jpeg),strip.width==previous.width,strip.height*3<=previous.height,
+              band.top+strip.height<=previous.height,
+              let colors=CGColorSpace(name:CGColorSpace.sRGB),
+              let context=CGContext(data:nil,width:previous.width,height:previous.height,
+                  bitsPerComponent:8,bytesPerRow:0,space:colors,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)
+              else { return nil }
+        context.interpolationQuality = .none
+        context.setBlendMode(.copy)
+        context.draw(previous,in:CGRect(x:0,y:0,width:previous.width,height:previous.height))
+        context.draw(strip,in:CGRect(x:0,y:previous.height-band.top-strip.height,width:strip.width,height:strip.height))
+        return context.makeImage()
+    }
+
+    private static func jpeg(_ bytes:Data) -> CGImage? {
         guard let image = CGImageSourceCreateWithData(bytes as CFData, nil),
               CGImageSourceGetType(image) as String? == UTType.jpeg.identifier,
               CGImageSourceGetCount(image) == 1,
@@ -165,7 +182,10 @@ final class RemoteWindows {
                 let who = m.num("who")
                 guard who != me, let member = members[who] else { return }
                 remote.view.marker(member,m.point.map { CGPoint(x:$0[0],y:$0[1]) })
-            case "feedback": remote.view.notice(clean(m.str("message"),limit:140))
+            case "feedback":
+                if remote.interactive,m.num("grant")==grant,m.num("click")>0 {
+                    remote.view.confirmClick(m.num("click"))
+                } else { remote.view.notice(clean(m.str("message"),limit:140)) }
             default: remote.receiveSelection(m)
             }
         default: break
@@ -206,7 +226,9 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
     private(set) var interactive = false
     private var copyRequest: (nonce:String, stamp:Int, time:TimeInterval)?
     private var generation = 0
-    private var decoding = false
+    private var decoding:Int?
+    private var nextFrame:ImagePacket?
+    private var displayedImage:CGImage?
     private var ended = false
     private var originalHeader = true
     var send: (Message) -> Void = { _ in }
@@ -305,7 +327,9 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
 
     func change(_ value: Surface) {
         generation += 1
-        decoding = false
+        decoding = nil
+        nextFrame = nil
+        displayedImage = nil
         frameID = 0
         view.clear()
         copyRequest = nil
@@ -315,18 +339,38 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
     }
 
     func decode(_ packet: ImagePacket, invalid: @escaping () -> Void) {
-        guard !decoding, packet.number > frameID else { return }
-        decoding = true
+        guard packet.number > frameID, !ended, !hidden, packet.version == info.version,
+              packet.surface == info.id else { return }
+        if let decoding {
+            guard packet.number > decoding else { return }
+            // A negotiated pipeline has exactly two slots, including the
+            // active decode. Keep both acknowledgements in display order.
+            guard nextFrame == nil else { invalid(); return }
+            nextFrame=packet
+            return
+        }
+        // A late patch can cross a hide/show. The publisher always
+        // restarts with a complete picture, which alone can seed this copy.
+        let isBand=PictureBand.isBand(packet.bytes.dropFirst(ImagePacket.header))
+        if isBand && frameID==0 { return }
+        let base=isBand ? displayedImage : nil
+        let number=frameID
+        decoding = packet.number
         let current = generation
         DispatchQueue.global(qos:.userInteractive).async { [weak self] in
-            let cg = Picture.decode(packet)
+            let cg = Picture.decode(packet,previous:base,number:number)
             DispatchQueue.main.async {
                 guard let self, !self.ended, !self.hidden, self.generation == current else { return }
-                self.decoding = false
+                self.decoding = nil
                 guard let cg else { invalid(); return }
                 self.frameID = packet.number
+                self.displayedImage=cg
                 self.view.show(cg)
-                self.transmit(["t":"seen","n":packet.number])
+                self.transmit(["t":"seen","n":packet.number,"pipeline":true,"bands":true])
+                if let next=self.nextFrame {
+                    self.nextFrame=nil
+                    self.decode(next,invalid:invalid)
+                }
             }
         }
     }
@@ -398,7 +442,9 @@ final class RemoteWindow: NSObject, NSWindowDelegate {
         guard !ended, !hidden else { return }
         hidden = true
         generation += 1
-        decoding = false
+        decoding = nil
+        nextFrame = nil
+        displayedImage = nil
         copyRequest = nil
         frameID = 0
         view.clear()

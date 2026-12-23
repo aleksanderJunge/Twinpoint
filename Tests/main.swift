@@ -110,6 +110,25 @@ func stateTests() {
     check(emoji?.selection == NSRange(location:1,length:2) && emoji?.insert == "", "backspace preserves composed characters")
     check(TextChange.plan(.edit(.newline,extend:false),selected:NSRange(location:0,length:0),in:"",multiline:false) == nil,"single line return blocked")
     check(TextChange.plan(.text("a"),selected:NSRange(location:Int.max,length:1),in:"b",multiline:false) == nil,"bad range ignored")
+    let spaces=WebSpaces().replacing(NSRange(location:3,length:0),with:" ")
+    let observed="A\u{a0}b\u{a0}"
+    check(spaces.plain(observed) == "A\u{a0}b " && spaces.plain("A b\u{a0}") != "A\u{a0}b ",
+          "Only a space the guest entered can match a web nonbreaking space")
+    let shifted=spaces.confirmed(in:observed).replacing(NSRange(location:2,length:1),with:"🌊")
+    check(shifted.plain("A\u{a0}🌊\u{a0}")=="A\u{a0}🌊 ","Space positions account for UTF-16 replacement lengths")
+    check(shifted.replacing(NSRange(location:0,length:5),with:"a\u{a0}b").isEmpty,
+          "Replacing a selection clears its old spaces and preserves explicit nonbreaking spaces")
+    let plainPair=WebSpaces().replacing(NSRange(location:1,length:0),with:"  ")
+    check(plainPair.forDisplay("a  b")=="a  b","Plain inputs keep ordinary repeated spaces")
+    let pair=plainPair.confirmed(in:"a \u{a0}")
+    check(pair.forDisplay("a  b")=="a \u{a0}b" && pair.plain(pair.forDisplay("a  b"))=="a  b",
+          "HTML double spaces round trip without changing user text elsewhere")
+    let backward=TextChange.plan(.edit(.left,extend:true),selected:NSRange(location:0,length:1),in:"a🌊",
+                                 multiline:false,fixedEnd:0)
+    let forward=TextChange.plan(.edit(.right,extend:true),selected:NSRange(location:0,length:3),in:"a🌊",
+                                multiline:false,fixedEnd:3)
+    check(backward?.selection == NSRange(location:0,length:0) && forward?.selection == NSRange(location:1,length:2),
+          "Reversing Shift-selection keeps the fixed end and grapheme boundaries")
     check((try? HostRoom(ip:"10.0.0.1",name:"Host",online:true)) == nil,"internet rooms require local TLS")
 }
 

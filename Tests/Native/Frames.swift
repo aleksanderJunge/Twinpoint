@@ -70,3 +70,40 @@ func frameChecks() {
     }
     require(NativeTicket.read("twinpoint3-obsolete").isEmpty,"Older guest invite rejected")
 }
+
+func pipelineChecks() {
+    let s=Surface(id:1,version:1,title:"Motion",size:CGSize(width:420,height:300),interactive:true)
+    var sent=[Int]()
+    let feed=WindowFeed { sent.append(ImagePacket($0)!.number) }
+    func offer(_ n:Int,_ time:TimeInterval,_ size:Int=512) {
+        feed.offer(ImagePacket(surface:s,number:n,jpeg:Data(repeating:0,count:size))!,now:time)
+    }
+    func ack(_ n:Int,_ time:TimeInterval) { feed.acknowledge(1,n,pipeline:true,now:time) }
+    offer(1,0); offer(2,0.04)
+    require(sent==[1],"Use one frame until a viewer confirms pipeline support")
+    ack(1,0.08); offer(3,0.09); offer(4,0.13); offer(5,0.17)
+    require(sent==[1,2,3],"At most two small frames can be in flight")
+    ack(3,0.18)
+    require(sent.count==3 && !feed.accepts(1,frame:3,latest:5,now:0.18),
+            "Out-of-order acknowledgements cannot enable clicks or release credit")
+    ack(2,0.19)
+    require(sent==[1,2,3,5] && feed.accepts(1,frame:2,latest:5,now:0.19),
+            "Pipelining keeps only the newest queued image")
+    ack(3,0.21)
+    require(!feed.accepts(1,frame:2,latest:5,now:0.21) && !feed.accepts(1,frame:3,latest:5,now:1.7),
+            "Neither an earlier ACK nor a stale second frame authorizes input")
+    ack(5,0.53)
+    offer(6,0.54); offer(7,0.58)
+    require(sent.last==6,"High latency backs off to a single frame")
+    ack(6,0.61); offer(8,0.62)
+    require(sent.suffix(2)==[7,8],"Low latency restores two-frame delivery")
+    feed.forget(1,pause:true)
+    ack(7,0.66); ack(8,0.67)
+    require(!feed.accepts(1,frame:8,latest:8,now:0.69),"Pause discards both in-flight frames")
+    feed.forget(1)
+    offer(9,0.7); ack(9,0.74)
+    offer(10,0.75,800_000); offer(11,0.79)
+    require(sent.last==10,"Large pictures cannot build a second-frame backlog")
+    ack(10,0.81)
+    require(sent.last==11,"A queued final picture drains after a large frame")
+}

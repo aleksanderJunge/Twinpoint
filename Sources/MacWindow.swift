@@ -107,11 +107,23 @@ struct WindowTarget {
     let app: String
     let bundle: String
     var bounds: CGRect
-    // Electron implements a write-only opt-in on some releases. Only try it
-    // in the app the owner actually selected, once per shared window.
+    // Electron can be busy constructing a renderer during the first
+    // opt-in. A later action can re-check that same app once, only after
+    // a transient error. Never retry guest clicks or text mutations.
     final class AccessibilitySetup {
-        var attempted = false
+        private(set) var attempted = false
+        private var retryAt:TimeInterval?
         var electron:Bool?
+        func enable(now:TimeInterval=ProcessInfo.processInfo.systemUptime, _ optIn:()->AXError) {
+            if attempted {
+                guard let retryAt,now>=retryAt else { return }
+                self.retryAt=nil
+                _=optIn()
+                return
+            }
+            attempted=true
+            if optIn() == .cannotComplete && electron==true { retryAt=now+0.75 }
+        }
     }
     let setup = AccessibilitySetup()
 
@@ -131,6 +143,13 @@ struct WindowTarget {
     }
 
     func geometry() -> CGRect? {
+        #if OFFSCREEN_TEST
+        // Unordered NSWindows have no WindowServer record.
+        if ownTypingFixture, let w=NSApp.window(withWindowNumber:Int(id)), !w.isVisible,
+           let top=NSScreen.screens.first?.frame.maxY {
+            return CGRect(x:w.frame.minX,y:top-w.frame.maxY,width:w.frame.width,height:w.frame.height)
+        }
+        #endif
         guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
               let first = list.first, first[kCGWindowOwnerPID as String] as? Int32 == pid,
               first[kCGWindowNumber as String] as? UInt32 == id else { return nil }
@@ -175,16 +194,79 @@ private enum AX {
         guard let result=get(e,key), CFGetTypeID(result)==AXUIElementGetTypeID() else{return nil}
         return (result as! AXUIElement)
     }
-    static func value(_ e: AXUIElement, _ key: String) -> AXValue? {
-        guard let result=get(e,key),CFGetTypeID(result)==AXValueGetTypeID() else{return nil}
-        return (result as! AXValue)
+    // Batch attributes belonging to one node in one IPC call. Results
+    // live only during this traversal, never across actions or permission
+    // checks. Optional attributes may be absent. Transport errors fail shut.
+    private static func read(_ e:AXUIElement,_ keys:[String]) -> [AnyObject]? {
+        var array:CFArray?
+        let status=AXUIElementCopyMultipleAttributeValues(e,keys as CFArray,[],&array)
+        if status == .notImplemented || status == .attributeUnsupported {
+            var values=[AnyObject]()
+            for key in keys {
+                var item:CFTypeRef?
+                let error=AXUIElementCopyAttributeValue(e,key as CFString,&item)
+                guard error == .success || error == .attributeUnsupported || error == .noValue || error == .notImplemented else { return nil }
+                values.append(item ?? NSNull())
+            }
+            return values
+        }
+        guard status == .success, let values=array as? [AnyObject], values.count==keys.count else { return nil }
+        for item in values where CFGetTypeID(item)==AXValueGetTypeID() {
+            let value=item as! AXValue
+            if AXValueGetType(value) == .axError {
+                var error=AXError.failure
+                guard AXValueGetValue(value,.axError,&error),
+                      error == .attributeUnsupported || error == .noValue || error == .notImplemented else { return nil }
+            }
+        }
+        return values
     }
-    static func frame(_ e: AXUIElement) -> CGRect? {
+
+    struct Node {
+        let role:String
+        let subrole:String
+        let parent:AXUIElement?
+        let window:AXUIElement?
+        let enabled:Bool
+        let hidden:Bool
+        let protected:Bool
+        func safe(allowToolbar:Bool=false) -> Bool {
+            !protected && !hidden && (allowToolbar || role != kAXToolbarRole)
+                && ![kAXSecureTextFieldSubrole,kAXCloseButtonSubrole,kAXMinimizeButtonSubrole,
+                     kAXZoomButtonSubrole,kAXFullScreenButtonSubrole].contains(subrole)
+                && ![kAXSheetRole,kAXMenuRole,kAXMenuBarRole,kAXMenuItemRole,
+                     kAXPopoverRole,"AXDialog"].contains(role)
+        }
+    }
+    private static let nodeKeys = [kAXRoleAttribute,kAXSubroleAttribute,kAXParentAttribute,
+                                    kAXWindowAttribute,kAXEnabledAttribute,kAXHiddenAttribute,"AXProtectedContent"]
+    static func inspect(_ e:AXUIElement) -> Node? {
+        guard let v=read(e,nodeKeys), let role=v[0] as? String, !role.isEmpty else { return nil }
+        func element(_ value:AnyObject) -> AXUIElement? {
+            guard CFGetTypeID(value)==AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        return Node(role:role,subrole:v[1] as? String ?? "",parent:element(v[2]),window:element(v[3]),
+                    enabled:v[4] as? Bool != false,hidden:v[5] as? Bool == true,protected:v[6] as? Bool == true)
+    }
+
+    private static func rectangle(_ v:[AnyObject]) -> CGRect? {
         var p=CGPoint.zero, s=CGSize.zero
-        guard let pos=value(e,kAXPositionAttribute), let size=value(e,kAXSizeAttribute),
-              AXValueGetValue(pos,.cgPoint,&p),AXValueGetValue(size,.cgSize,&s),
+        guard v.count>=2, CFGetTypeID(v[0])==AXValueGetTypeID(),CFGetTypeID(v[1])==AXValueGetTypeID(),
+              AXValueGetValue(v[0] as! AXValue,.cgPoint,&p),AXValueGetValue(v[1] as! AXValue,.cgSize,&s),
               p.x.isFinite,p.y.isFinite,s.width>0,s.height>0,s.width.isFinite,s.height.isFinite else{return nil}
         return CGRect(origin:p,size:s)
+    }
+    static func frame(_ e:AXUIElement) -> CGRect? {
+        read(e,[kAXPositionAttribute,kAXSizeAttribute]).flatMap(rectangle)
+    }
+    static func windowGeometry(_ e:AXUIElement) -> (rect:CGRect,modal:Bool)? {
+        guard let values=read(e,[kAXPositionAttribute,kAXSizeAttribute,kAXModalAttribute]) else { return nil }
+        return (rectangle(values) ?? .null,values[2] as? Bool == true)
+    }
+    static func windowAttributes(_ e:AXUIElement) -> (minimized:Bool,role:String,subrole:String,children:[AXUIElement]?)? {
+        guard let values=read(e,[kAXMinimizedAttribute,kAXRoleAttribute,kAXSubroleAttribute,kAXChildrenAttribute]) else { return nil }
+        return (values[0] as? Bool == true,values[1] as? String ?? "",values[2] as? String ?? "",values[3] as? [AXUIElement])
     }
     static func role(_ e:AXUIElement) -> String {get(e,kAXRoleAttribute) as? String ?? ""}
     static func actions(_ e: AXUIElement) -> [String]? {
@@ -314,12 +396,13 @@ extension WindowTarget {
 // An accepted network event is not proof that a view changed. These are
 // the only outcomes that can be included in a session diagnostic report.
 enum InputEffect:String, CaseIterable {
-    case text, selection, toggle, press, pointer, localCaret, unverifiedEdit, adjust
+    case text, selection, documentSelection, toggle, press, pointer, localCaret, unverifiedEdit, adjust
 
     var label:String {
         switch self {
         case .text: return "Edits verified by reading back the value"
         case .selection: return "Text ranges verified"
+        case .documentSelection: return "Document selections verified"
         case .toggle: return "Checkbox changes verified"
         case .press: return "Button actions sent"
         case .pointer: return "Pointer gestures sent"
@@ -339,6 +422,18 @@ final class EditReceipt {
         self.message = message
         self.confirmed = confirmed
     }
+
+    static func afterFocus(ready:@escaping () -> Bool, place:@escaping () -> (Bool,EditReceipt?)) -> EditReceipt {
+        var result:(Bool,EditReceipt?)?
+        return EditReceipt("The page didn’t confirm the field or selection. Click the field again.") {
+            if result == nil {
+                guard ready() else { return false }
+                result=place()
+            }
+            guard let (issued,readback)=result, issued else { return false }
+            return readback?.confirmed() ?? true
+        }
+    }
 }
 
 struct MacWindow: WindowSurface {
@@ -355,10 +450,18 @@ struct MacWindow: WindowSurface {
         var message: String?
         var receipt:EditReceipt?
         var effect:InputEffect?
+        var documentCopy:(() -> String?)?
+        #if OFFSCREEN_TEST
+        var fixtureEvents:[CGEvent]?
+        #endif
     }
     private let feedback = Feedback()
     var gestureFailure: String? { feedback.message }
     var effect:InputEffect? { feedback.effect }
+    var documentCopy:(() -> String?)? { feedback.documentCopy }
+    #if OFFSCREEN_TEST
+    var fixtureEvents:[CGEvent]? { feedback.fixtureEvents }
+    #endif
     func takeReceipt() -> EditReceipt? {
         defer { feedback.receipt = nil }
         return feedback.receipt
@@ -431,11 +534,11 @@ struct MacWindow: WindowSurface {
     }
 
     private static func enableAccessibilityIfNeeded(_ app:AXUIElement,for target:WindowTarget) {
-        guard !target.setup.attempted else { return }
-        target.setup.attempted=true
-        if AX.get(app,"AXManualAccessibility") as? Bool != true,
-           target.electron || AX.writable(app,"AXManualAccessibility") {
-            AX.put(app,"AXManualAccessibility",kCFBooleanTrue)
+        target.setup.enable {
+            let key="AXManualAccessibility"
+            if AX.get(app,key) as? Bool == true { return .success }
+            guard target.electron || AX.writable(app,key) else { return .attributeUnsupported }
+            return AXUIElementSetAttributeValue(app,key as CFString,kCFBooleanTrue)
         }
     }
 
@@ -466,19 +569,19 @@ struct MacWindow: WindowSurface {
         guard !all.isEmpty else { return .failure(.unsupported) }
         var frames = [CGRect]()
         for candidate in all {
-            if AX.get(candidate,kAXModalAttribute) as? Bool == true { return .failure(.sheet) }
-            frames.append(AX.frame(candidate) ?? .null)
+            guard let geometry=AX.windowGeometry(candidate) else { return .failure(.unavailable) }
+            if geometry.modal { return .failure(.sheet) }
+            frames.append(geometry.rect)
         }
         guard frames.contains(where:{ !$0.isNull }) else { return .failure(.unavailable) }
         return uniqueFrame(frames,matching:target.bounds).flatMap { index in
             let window = all[index]
-            guard AX.owned(window,by:target.pid) else { return .failure(.unavailable) }
-            guard AX.get(window,kAXMinimizedAttribute) as? Bool != true else { return .failure(.hidden) }
-            guard AX.role(window) == kAXWindowRole,
-                  AX.get(window,kAXSubroleAttribute) as? String == kAXStandardWindowSubrole else {
+            guard AX.owned(window,by:target.pid),let info=AX.windowAttributes(window) else { return .failure(.unavailable) }
+            guard !info.minimized else { return .failure(.hidden) }
+            guard info.role == kAXWindowRole, info.subrole == kAXStandardWindowSubrole else {
                 return .failure(.unsupported)
             }
-            guard let children = AX.get(window,kAXChildrenAttribute) as? [AXUIElement], children.count <= 256 else {
+            guard let children = info.children, children.count <= 256 else {
                 return .failure(.unavailable)
             }
             if children.contains(where: { AX.role($0) == kAXSheetRole }) { return .failure(.sheet) }
@@ -496,21 +599,12 @@ struct MacWindow: WindowSurface {
         return nil
     }
     func same(_ a:AXUIElement,_ b:AXUIElement)->Bool{CFEqual(a,b)}
-    private func safe(_ e:AXUIElement, allowToolbar:Bool = false)->Bool{
-        let sub=AX.get(e,kAXSubroleAttribute) as? String ?? ""
-        return ![kAXSecureTextFieldSubrole,kAXCloseButtonSubrole,kAXMinimizeButtonSubrole,
-                 kAXZoomButtonSubrole,kAXFullScreenButtonSubrole].contains(sub)
-            && (AX.get(e,"AXProtectedContent") as? Bool) != true
-            && (AX.get(e,kAXHiddenAttribute) as? Bool) != true
-            && (allowToolbar || AX.role(e) != kAXToolbarRole)
-            && ![kAXSheetRole,kAXMenuRole,kAXMenuBarRole,kAXMenuItemRole,
-                 kAXPopoverRole,"AXDialog"].contains(AX.role(e))
+    private func validated(_ e:AXUIElement) -> AX.Node? {
+        guard AX.owned(e,by:target.pid), let info=AX.inspect(e), let owner=info.window,
+              same(owner,window), info.safe(), info.enabled else { return nil }
+        return info
     }
-    private func valid(_ e:AXUIElement)->Bool{
-        guard AX.owned(e,by:target.pid),let parent=AX.element(e,kAXWindowAttribute),same(parent,window),
-              safe(e),AX.get(e,kAXEnabledAttribute) as? Bool != false else{return false}
-        return true
-    }
+    private func valid(_ e:AXUIElement)->Bool { validated(e) != nil }
     private func selectionFailure() -> WindowControlFailure? {
         #if NATIVE_TEST
         if target.ownTypingFixture {
@@ -561,7 +655,7 @@ struct MacWindow: WindowSurface {
                 guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
                 guard let frame=AX.frame(child), frame.contains(point),
                       AX.get(child,kAXHiddenAttribute) as? Bool != true else { continue }
-                guard next == nil, AX.owned(child,by:target.pid), safe(child,allowToolbar:true) else { return nil }
+                guard next == nil, AX.owned(child,by:target.pid), AX.inspect(child)?.safe(allowToolbar:true) == true else { return nil }
                 next = child
             }
             guard let match=next else { return nil }
@@ -595,8 +689,8 @@ struct MacWindow: WindowSurface {
         var node=field
         for _ in 0..<32 {
             if same(node,window) { return true }
-            guard safe(node,allowToolbar:independent),
-                  let parent=AX.element(node,kAXParentAttribute) else { return false }
+            guard let info=AX.inspect(node), info.safe(allowToolbar:independent),
+                  let parent=info.parent else { return false }
             node=parent
         }
         return false
@@ -621,6 +715,7 @@ struct MacWindow: WindowSurface {
         guard let first=rawHit(point) else{return nil}
         var current=first
         var chosen:AXUIElement?
+        var chosenIsField=false
         var path = [AXUIElement]()
         var roles = [String]()
         for _ in 0..<32 {
@@ -638,35 +733,35 @@ struct MacWindow: WindowSurface {
                 let index = Self.webPressIndex(in:roles) { AX.actions(path[$0]) }
                 return (first,index.map { path[$0] })
             }
-            guard safe(current,allowToolbar:independent && chosen.map(isField) == true) else{return nil}
+            guard let info=AX.inspect(current), info.safe(allowToolbar:independent && chosenIsField) else { return nil }
             if chosen == nil {
-                let role = AX.role(current)
+                let role = info.role
                 if [kAXButtonRole,kAXRadioButtonRole,kAXCheckBoxRole,kAXSliderRole,
                     kAXTextAreaRole,kAXTextFieldRole,kAXComboBoxRole,kAXScrollBarRole,"AXLink"].contains(role) {
                     chosen=current
+                    chosenIsField = role==kAXTextAreaRole || role==kAXTextFieldRole ||
+                        (role==kAXComboBoxRole && isField(current))
                 } else if inspectActions {
-                    guard AX.get(current,kAXHiddenAttribute) as? Bool != true,
-                          AX.get(current,kAXEnabledAttribute) as? Bool != false else { return nil }
+                    guard info.enabled else { return nil }
                     roles.append(role)
                     path.append(current)
                 }
             }
-            guard let parent=AX.element(current,kAXParentAttribute) else{return nil}
+            guard let parent=info.parent else{return nil}
             current=parent
         }
         return nil
     }
     func kind(_ e:AXUIElement)->WidgetKind {
-        guard valid(e) else{return .unavailable}
-        switch AX.role(e){
+        guard let info=validated(e) else{return .unavailable}
+        switch info.role {
         case kAXButtonRole,kAXCheckBoxRole,kAXRadioButtonRole,"AXLink":return .button
         case kAXTextFieldRole,kAXTextAreaRole,kAXComboBoxRole:
-            let editable=isField(e) && (AX.writable(e,kAXSelectedTextAttribute) ||
-                (AX.role(e)==kAXTextFieldRole && AX.writable(e,kAXValueAttribute)) ||
-                (independent && AX.role(e)==kAXTextAreaRole && AX.writable(e,kAXValueAttribute)
-                 && inWebContent(e)))
-            let selectable = independent && isField(e) && AX.writable(e,kAXSelectedTextRangeAttribute)
-            return editable || selectable ? .text:.unavailable
+            if AX.writable(e,kAXSelectedTextAttribute) { return .text }
+            guard info.role != kAXComboBoxRole else { return .unavailable }
+            if independent && AX.writable(e,kAXSelectedTextRangeAttribute) { return .text }
+            guard AX.writable(e,kAXValueAttribute) else { return .unavailable }
+            return info.role==kAXTextFieldRole || (independent && inWebContent(e)) ? .text:.unavailable
         case kAXSliderRole,kAXScrollBarRole:return AX.writable(e,kAXValueAttribute) ? .slider:.unavailable
         case kAXGroupRole,kAXImageRole,kAXScrollAreaRole,kAXStaticTextRole,kAXCellRole,
              kAXRowRole,"AXWebArea","AXLayoutArea","AXCanvas":return .canvas
@@ -741,7 +836,11 @@ struct MacWindow: WindowSurface {
         independent && value.utf16.count <= 4096 && inWebContent(field) && canReplaceValue(field)
     }
 
-    private func confirmValue(_ field:AXUIElement, expected:String, restoring:NSRange? = nil) {
+    private func confirmValue(_ field:AXUIElement, expected:String, after:NSRange, caret:TextCaret,
+                              spaces:WebSpaces, restore:Bool=false) {
+        let restoring=restore ? after : nil
+        if expected.utf16.count <= 4096 { caret.remember(after,digest:digest(expected)) }
+        else { caret.clear() }
         guard independent else { return }
         feedback.effect = .text
         let fingerprint=digest(expected)
@@ -752,12 +851,16 @@ struct MacWindow: WindowSurface {
         var issuedSelection=false
         let verify = MacWindow(target:target,app:app,window:window,overlay:overlay,preview:preview,
                                independent:independent,markers:markers)
-        let verified=EditReceipt("The app didn’t confirm the edit or caret. Check the field and click it again.") { [target,window] in
-            guard AX.owned(field,by:target.pid), let parent=AX.element(field,kAXWindowAttribute),
+        let verified=EditReceipt("The app didn’t confirm the edit or caret. Check the field and click it again.") { [target,window,weak caret] in
+            guard let caret, AX.owned(field,by:target.pid), let parent=AX.element(field,kAXWindowAttribute),
                   CFEqual(parent,window), AX.get(field,kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
                   AX.get(field,"AXProtectedContent") as? Bool != true,
                   let actual=AX.get(field,kAXValueAttribute) as? String, actual.utf16.count==length else { return false }
-            guard Data(SHA256.hash(data:Data(actual.utf8))) == fingerprint else { return false }
+            guard verify.digest(spaces.plain(actual)) == fingerprint else { return false }
+            if !spaces.isEmpty, length<=4096 {
+                caret.remember(after,digest:verify.digest(actual))
+                caret.webSpaces=spaces.confirmed(in:actual)
+            }
             guard let restoring, restoring.location < length,
                   AX.get(field,kAXFocusedAttribute) as? Bool == true,
                   AX.writable(field,kAXSelectedTextRangeAttribute) else { return true }
@@ -772,22 +875,21 @@ struct MacWindow: WindowSurface {
         if !verified.confirmed() { feedback.receipt=verified }
     }
 
-    private func placeCaret(_ range:NSRange, in field:AXUIElement, value:String?, caret:TextCaret) -> Bool {
+    private func placeCaret(_ range:NSRange, in field:AXUIElement, value:String?, caret:TextCaret, fixed:Int?=nil) -> Bool {
         feedback.effect = .localCaret
         if let value, NSMaxRange(range) > value.utf16.count { return false }
         if let value, preferFieldValue(field,value:value),
            AX.get(field,kAXFocusedAttribute) as? Bool != true {
             // Moving the global page selection on a covered window may pull
             // it forward. A value-backed caret belongs only to this guest.
-            caret.remember(range,digest:digest(value))
+            caret.remember(range,digest:digest(value),fixed:fixed,privateOnly:true)
             return true
         }
         if AX.range(AX.get(field,kAXSelectedTextRangeAttribute)) == range ||
             (AX.writable(field,kAXSelectedTextRangeAttribute) && AX.setSelection(field,range)) {
             if independent && AX.range(AX.get(field,kAXSelectedTextRangeAttribute)) != range {
-                let focus=feedback.receipt
                 feedback.receipt=EditReceipt("The app didn’t confirm the text selection. Try selecting again.") { [target,window] in
-                    guard focus?.confirmed() != false,AX.owned(field,by:target.pid),
+                    guard AX.owned(field,by:target.pid),
                           let owner=AX.element(field,kAXWindowAttribute),CFEqual(owner,window),
                           AX.get(field,kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
                           AX.get(field,"AXProtectedContent") as? Bool != true else { return false }
@@ -795,19 +897,27 @@ struct MacWindow: WindowSurface {
                 }
             }
             feedback.effect = .selection
-            if let value, value.utf16.count <= 4096 { caret.remember(range,digest:digest(value)) }
+            if let value, value.utf16.count <= 4096 { caret.remember(range,digest:digest(value),fixed:fixed) }
             return true
         }
         guard independent, let value, value.utf16.count <= 4096, canReplaceValue(field) else { return false }
-        caret.remember(range,digest:digest(value))
+        caret.remember(range,digest:digest(value),fixed:fixed,privateOnly:true)
         return true
     }
 
     func select(_ e:AXUIElement,from:CGPoint,to:CGPoint,caret:TextCaret)->Bool{
         guard kind(e) == .text, editablePath(e), let frame=AX.frame(e),
-              frame.insetBy(dx:-2,dy:-2).contains(to), stillSelected() else{return false}
-        let focused = AX.element(app,kAXFocusedWindowAttribute).map { same($0,window) } ?? false
+              frame.insetBy(dx:-2,dy:-2).contains(from), stillSelected() else{return false}
+        // Give a single-line drag a little vertical tolerance. Clamp only
+        // to this exact field, never to another element at the release.
+        var endpoint=to
+        if !frame.insetBy(dx:-2,dy:-2).contains(to) {
+            guard independent, from != to, AX.role(e)==kAXTextFieldRole,
+                  frame.insetBy(dx:-32,dy:-10).contains(to),frame.width>2,frame.height>2 else { return false }
+            endpoint=CGPoint(x:min(frame.maxX-1,max(frame.minX+1,to.x)),y:frame.midY)
+        }
         if from == to, AX.get(e,kAXFocusedAttribute) as? Bool != true, AX.writable(e,kAXFocusedAttribute) {
+            let focused = AX.element(app,kAXFocusedWindowAttribute).map { same($0,window) } ?? false
             let front=NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
             let page=independent && inWebContent(e)
             // NSTextField's selection belongs to a temporary field editor.
@@ -820,15 +930,34 @@ struct MacWindow: WindowSurface {
                     return reject("This page didn’t focus the field. Ask the owner to click the field and try again.")
                 }
                 if page && AX.get(e,kAXFocusedAttribute) as? Bool != true {
-                    feedback.receipt=EditReceipt("The page didn’t focus the field. Click the input again.") { [window] in
-                        guard let owner=AX.element(e,kAXWindowAttribute),CFEqual(owner,window) else { return false }
-                        return AX.get(e,kAXFocusedAttribute) as? Bool == true
-                    }
+                    // Chromium and WebKit can return success before installing
+                    // the field editor. Resolve glyphs only after focus settles.
+                    // A weak caret expires when another participant takes over.
+                    let verify=MacWindow(target:target,app:app,window:window,overlay:overlay,preview:preview,
+                                         independent:independent,markers:markers)
+                    let initial=AX.get(e,kAXValueAttribute) as? String
+                    guard initial.map({ $0.utf16.count <= 1_000_000 }) ?? true else { return false }
+                    let fingerprint=initial.map(digest)
+                    feedback.receipt=EditReceipt.afterFocus(ready:{ [weak caret] in
+                        guard caret != nil, AX.get(e,kAXFocusedAttribute) as? Bool == true,
+                              verify.stillSelected(),verify.editablePath(e),
+                              let hit=verify.hit(from), verify.same(hit,e) else { return false }
+                        let now=AX.get(e,kAXValueAttribute) as? String
+                        return now.map(verify.digest) == fingerprint
+                    }, place:{ [weak caret] in
+                        guard let caret, verify.position(e,from:from,to:from,caret:caret) else { return (false,nil) }
+                        return (true,verify.takeReceipt())
+                    })
+                    return true
                 }
             } else if page {
                 return reject("This page needs field focus. Select this document in its app and try again.")
             }
         }
+        return position(e,from:from,to:endpoint,caret:caret)
+    }
+
+    private func position(_ e:AXUIElement,from:CGPoint,to:CGPoint,caret:TextCaret) -> Bool {
         let value = AX.get(e,kAXValueAttribute) as? String
         guard value.map({ $0.utf16.count <= 1_000_000 }) ?? true else {
             return reject("This document is too large for direct text editing.")
@@ -862,11 +991,24 @@ struct MacWindow: WindowSurface {
             desired=NSRange(location:count,length:0)
         }
         guard stillSelected(), editablePath(e) else { return false }
-        return placeCaret(desired,in:e,value:value,caret:caret)
+        return placeCaret(desired,in:e,value:value,caret:caret,fixed:origin)
     }
-    func selection(_ e:AXUIElement) -> String? {
-        guard kind(e) == .text, editablePath(e),
-              stillSelected(), let range = AX.range(AX.get(e,kAXSelectedTextRangeAttribute)),
+    func selection(_ e:AXUIElement,caret:TextCaret?=nil) -> String? {
+        guard kind(e) == .text, editablePath(e), stillSelected() else { return nil }
+        // An inactive field can have only a guest-local selection. Never
+        // copy an unrelated native selection, or use a changed field value.
+        if let caret, caret.active {
+            guard let value=AX.get(e,kAXValueAttribute) as? String, value.utf16.count<=4096,
+                  let range=caret.range(for:digest(value)),range.length>0,
+                  let slice=Range(range,in:value),editablePath(e),stillSelected() else { return nil }
+            if !caret.isPrivate {
+                guard AX.range(AX.get(e,kAXSelectedTextRangeAttribute))==range,
+                      let selected=AX.get(e,kAXSelectedTextAttribute) as? String,
+                      selected.utf8.elementsEqual(value[slice].utf8) else { return nil }
+            }
+            return String(value[slice])
+        }
+        guard let range = AX.range(AX.get(e,kAXSelectedTextRangeAttribute)),
               range.length > 0, range.length <= 4096,
               let value = AX.get(e,kAXSelectedTextAttribute) as? String, value.utf16.count == range.length,
               editablePath(e), stillSelected() else { return nil }
@@ -896,11 +1038,13 @@ struct MacWindow: WindowSurface {
             return reject("The field changed. Click in it again before editing.")
         }
         guard let current = cached ?? native,
-              let edit=TextChange.plan(input,selected:current,in:value,multiline:multiline) else {
+              let edit=TextChange.plan(input,selected:current,in:value,multiline:multiline,fixedEnd:caret.fixedEnd) else {
             return reject("The text changed or the field has no insertion point. Click in it again.")
         }
         guard let text = edit.insert else {
-            return placeCaret(edit.selection,in:e,value:value,caret:caret)
+            let fixed:Int?
+            if case .edit(_,extend:true)=input { fixed=caret.fixedEnd } else { fixed=nil }
+            return placeCaret(edit.selection,in:e,value:value,caret:caret,fixed:fixed)
         }
         guard AX.get(e,"AXEditable") as? Bool != false,
               AX.writable(e,kAXSelectedTextAttribute) || canReplaceValue(e) else {
@@ -915,14 +1059,18 @@ struct MacWindow: WindowSurface {
         }
         let actualSelection = AX.range(AX.get(e,kAXSelectedTextRangeAttribute))
         let after=NSRange(location:edit.selection.location+text.utf16.count,length:0)
+        let web=independent && value.utf16.count<=4096 &&
+            (!caret.webSpaces.isEmpty || text.utf8.contains(32)) && (useValue || inWebContent(e))
+        let spaces=web ? caret.webSpaces.replacing(edit.selection,with:text) : WebSpaces()
+        func replacement() -> String {
+            let current=web ? caret.webSpaces.plain(value) : value
+            return (current as NSString).replacingCharacters(in:edit.selection,with:text)
+        }
         if !useValue && actualSelection == edit.selection && AX.writable(e,kAXSelectedTextAttribute) {
             let status = AXUIElementSetAttributeValue(e,kAXSelectedTextAttribute as CFString,text as CFString)
             if status == .success {
                 if value.utf16.count <= 4096 {
-                    let changed = (value as NSString).replacingCharacters(in:edit.selection,with:text)
-                    confirmValue(e,expected:changed)
-                    if changed.utf16.count <= 4096 { caret.remember(after,digest:digest(changed)) }
-                    else { caret.clear() }
+                    confirmValue(e,expected:replacement(),after:after,caret:caret,spaces:spaces)
                 }
                 return true
             }
@@ -935,10 +1083,10 @@ struct MacWindow: WindowSurface {
               (cached != nil || actualSelection == edit.selection),
               stillSelected(), editablePath(e),
               let before=AX.get(e,kAXValueAttribute) as? String, before.utf8.elementsEqual(value.utf8) else{return false}
-        let changed=(value as NSString).replacingCharacters(in:edit.selection,with:text)
-        guard changed.utf16.count <= 4096, AX.put(e,kAXValueAttribute,changed as CFString) else{return false}
-        confirmValue(e,expected:changed,restoring:after)
-        caret.remember(after,digest:digest(changed))
+        let changed=replacement()
+        let outgoing=spaces.forDisplay(changed)
+        guard changed.utf16.count <= 4096, AX.put(e,kAXValueAttribute,outgoing as CFString) else{return false}
+        confirmValue(e,expected:changed,after:after,caret:caret,spaces:spaces,restore:true)
         return true
     }
     func adjust(_ e:AXUIElement,to point:CGPoint)->Bool{
@@ -992,6 +1140,9 @@ struct MacWindow: WindowSurface {
     // There is no desktop event tap or host cursor warp. Keys and modifiers
     // never use this path. The host and guest have separate keyboard focus.
     private func canPost(at points: [CGPoint]) -> Bool {
+        #if OFFSCREEN_TEST
+        if target.ownTypingFixture { return reject("No pointer posting in hidden fixtures.") }
+        #endif
         guard ControlPermission.pointerAllowed(trusted:AXIsProcessTrusted()) else {
             return reject(independent
                 ? "Pointer access is unavailable. Ask the window owner to open Twinpoint → Permissions."
@@ -1017,6 +1168,64 @@ struct MacWindow: WindowSurface {
               target.geometry() == target.bounds else { return reject("The active window changed. Try again.") }
         return true
     }
+    // PDFKit exposes a document as a group. The hit may be the group
+    // itself, or separate lines on one page. Never cross links, form
+    // controls or arbitrary web containers when joining a selection.
+    private func document(for leaf:AXUIElement) -> AXUIElement? {
+        var node=leaf
+        for _ in 0..<10 {
+            guard let info=validated(node) else { return nil }
+            if info.role==kAXGroupRole && info.subrole=="AXSharedDocumentContainer" { return node }
+            guard [kAXGroupRole,kAXStaticTextRole,kAXImageRole].contains(info.role),
+                  let parent=info.parent, !same(parent,window) else { return nil }
+            node=parent
+        }
+        return nil
+    }
+
+    // A missing selection is different from an unsupported or failed
+    // read. Never authorize a copy of an old selection on an uncertain hit.
+    private func documentText(_ document:AXUIElement) -> String? {
+        guard let info=validated(document),info.role==kAXGroupRole,
+              info.subrole=="AXSharedDocumentContainer" else { return nil }
+        var node=info.parent
+        for _ in 0..<24 {
+            guard let parent=node else { return nil }
+            if same(parent,window) { break }
+            guard let ancestor=validated(parent) else { return nil }
+            node=ancestor.parent
+        }
+        guard let parent=node,same(parent,window) else { return nil }
+        var result:CFTypeRef?
+        let status=AXUIElementCopyAttributeValue(document,kAXSelectedTextAttribute as CFString,&result)
+        if status == .noValue { return "" }
+        guard status == .success, let text=result as? String, text.utf8.count<=1_000_000 else { return nil }
+        return text
+    }
+
+    private func observeSelection(_ document:AXUIElement) {
+        guard let before=documentText(document) else { return }
+        let initial=digest(before)
+        var confirmed:Data?
+        let verify=MacWindow(target:target,app:app,window:window,overlay:overlay,preview:preview,
+                             independent:independent,markers:markers)
+        feedback.effect = .documentSelection
+        feedback.receipt=EditReceipt("No change in PDF selection. Use Text Selection on selectable text and keep the page uncovered.") {
+            guard let text=verify.documentText(document), !text.isEmpty else { return false }
+            let current=verify.digest(text)
+            guard current != initial, verify.stillSelected() else { return false }
+            if confirmed == nil { confirmed=current }
+            return confirmed==current
+        }
+        // Keep only a digest. A later explicit Copy must be from this same
+        // viewer, document and selection, with the regular grant and nonce.
+        feedback.documentCopy={
+            guard let confirmed, verify.stillSelected(), let text=verify.documentText(document),
+                  text.utf8.count<=4096, verify.digest(text)==confirmed,verify.stillSelected() else { return nil }
+            return text
+        }
+    }
+
     func gesture(_ e:AXUIElement,points:[CGPoint],clicks:Int)->Bool{
         sendGesture(e,points:points,clicks:clicks,button:false)
     }
@@ -1029,6 +1238,7 @@ struct MacWindow: WindowSurface {
               let hitTest=resolvedHit(first,inspectActions:inspectActions),same(e,hitTest.element) else {
             return reject("The content changed or is protected. Try clicking again.")
         }
+        var selection:AXUIElement?
         // The hit leaf can lack a frame. A background AX press always needs
         // a verified frame on the actionable element containing the point.
         if points.count == 1 && independent {
@@ -1050,6 +1260,18 @@ struct MacWindow: WindowSurface {
                     return reject("The content changed. Try clicking again.")
                 }
             }
+        } else if independent, points.count>1, let doc=document(for:e) {
+            guard let frame=AX.frame(doc), points.allSatisfy({frame.contains($0)}) else {
+                return reject("Keep the drag inside the same PDF document.")
+            }
+            let deadline=ProcessInfo.processInfo.systemUptime+0.35
+            for point in points.dropFirst() {
+                guard ProcessInfo.processInfo.systemUptime<deadline, let leaf=hit(point),
+                      let match=document(for:leaf),same(doc,match) else {
+                    return reject("Select text on the same page, away from links and form controls.")
+                }
+            }
+            selection=doc
         } else {
             guard let frame=AX.frame(e), points.allSatisfy({frame.contains($0)}),
                   let b=hit(last),same(e,b) else {
@@ -1067,8 +1289,15 @@ struct MacWindow: WindowSurface {
         guard add(.leftMouseDown,first) else{return reject(unavailable)}
         for q in points.dropFirst(){if !add(.leftMouseDragged,q){return reject(unavailable)}}
         guard add(.leftMouseUp,last) else {return reject(unavailable)}
-        guard canPost(at:points) else{return false}
         feedback.effect = .pointer
+        if let selection { observeSelection(selection) }
+        #if OFFSCREEN_TEST
+        if target.ownTypingFixture && selection != nil {
+            feedback.fixtureEvents=events
+            return true
+        }
+        #endif
+        guard canPost(at:points) else{return false}
         for event in events { event.postToPid(target.pid) }
         return true
     }

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 private final class SelectionMark: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -9,7 +10,6 @@ private final class SelectionMark: NSView {
 // and the separately authorized MacWindow adapter.
 final class ExampleDocument: WindowLab, WindowSurface {
     let controller = WindowInteraction<ExampleDocument>()
-    private var selections = [ObjectIdentifier:NSRange]()
     private let cursor = SelectionMark()
     let label: String
     var bounds: CGRect { CGRect(origin:.zero,size:window.frame.size) }
@@ -68,8 +68,11 @@ final class ExampleDocument: WindowLab, WindowSurface {
         }
         return location
     }
-    private func update(_ field: NSTextField, _ range: NSRange) {
-        selections[ObjectIdentifier(field)] = range
+    private func digest(_ field:NSTextField) -> Data {
+        Data(SHA256.hash(data:Data(field.stringValue.utf8)))
+    }
+    private func update(_ field:NSTextField, _ range:NSRange, _ caret:TextCaret, fixed:Int?=nil) {
+        caret.remember(range,digest:digest(field),fixed:fixed)
         let ns = field.stringValue as NSString
         let origin = field.frame.minX+7
         let limit = field.frame.maxX-9
@@ -82,23 +85,31 @@ final class ExampleDocument: WindowLab, WindowSurface {
     func select(_ v: NSView, from: CGPoint, to: CGPoint, caret:TextCaret) -> Bool {
         guard let field = v as? NSTextField, field.stringValue.utf16.count <= 256 else { return false }
         let a = index(from.x,field), b = index(to.x,field)
-        update(field,NSRange(location:min(a,b),length:abs(a-b)))
+        if from==to,caret.selectWord,let word=TextGeometry.word(at:a,in:field.stringValue) {
+            update(field,word,caret)
+        } else { update(field,NSRange(location:min(a,b),length:abs(a-b)),caret,fixed:a) }
         return true
     }
     func selection(_ id: Int) -> String? {
         guard let field = controller.selectedField(for:id) as? NSTextField,
-              let sel = selections[ObjectIdentifier(field)], NSMaxRange(sel) <= field.stringValue.utf16.count else { return nil }
+              let sel=controller.caret(for:id)?.range(for:digest(field)), sel.length>0,
+              NSMaxRange(sel) <= field.stringValue.utf16.count else { return nil }
         return (field.stringValue as NSString).substring(with:sel)
     }
     func edit(_ v: NSView, input: WindowInput, caret:TextCaret) -> Bool {
-        guard let field = v as? NSTextField, let sel = selections[ObjectIdentifier(field)],
-              let plan = TextChange.plan(input,selected:sel,in:field.stringValue,multiline:false) else { return false }
+        guard let field = v as? NSTextField, let sel=caret.range(for:digest(field)),
+              let plan=TextChange.plan(input,selected:sel,in:field.stringValue,multiline:false,
+                                       fixedEnd:caret.fixedEnd) else { return false }
         if let str = plan.insert {
             let edited = (field.stringValue as NSString).replacingCharacters(in:plan.selection,with:str)
             guard edited.utf16.count <= 256 else { return false }
             field.stringValue = edited
-            update(field,NSRange(location:plan.selection.location+str.utf16.count,length:0))
-        } else { update(field,plan.selection) }
+            update(field,NSRange(location:plan.selection.location+str.utf16.count,length:0),caret)
+        } else {
+            let fixed:Int?
+            if case .edit(_,extend:true)=input { fixed=caret.fixedEnd } else { fixed=nil }
+            update(field,plan.selection,caret,fixed:fixed)
+        }
         return true
     }
     func adjust(_ v: NSView, to p: CGPoint) -> Bool {

@@ -34,6 +34,11 @@ import SwiftUI
                 let grant=hub.controls(id) ? "Interaction allowed" : "View only"
                 lines += ["","Received from viewer \(index+1) · \(grant)",
                           "\(status.pointers) pointer updates · \(status.accepted) of \(status.actions) events passed checks"]
+                if let sent=hub.delivery(id) {
+                    let size=ByteCountFormatter.string(fromByteCount:Int64(sent.bytes),countStyle:.file)
+                    lines.append("Sent \(sent.frames) pictures · \(sent.bands) partial · \(size)")
+                }
+                if status.coalesced > 0 { lines.append("Intermediate drag samples combined  \(status.coalesced)") }
                 lines += status.totals.summary
                 if let why=status.lastRejection { lines.append("Last refusal — \(why)") }
             }

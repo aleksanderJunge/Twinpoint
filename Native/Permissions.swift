@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 // Let macOS present the system sharing picker and Local Network alert in
-// context. The only up-front permission is control of this Mac's windows.
+// context. Ask for window control only when the owner chooses it.
 @MainActor struct ControlStatus: View {
     @ObservedObject var check:HostVerification
     let previouslyEnabled:Bool
@@ -12,20 +12,21 @@ import AppKit
     private var partial:Bool { enabled && (check.access?.pointer == false || check.result == .unsupported || check.result == .noReceipt) }
     private var title:String {
         guard check.access != nil else { return "Checking window control…" }
-        if !enabled { return "Window control is off" }
+        if !enabled { return detailed ? "Window control is off" : "Window control is optional" }
         if partial { return "Standard controls only" }
         return check.result == .passed ? "Window control verified" : "Window control allowed"
     }
 
     private var detail:String {
         if !enabled {
+            if check.needsSettings || previouslyEnabled && detailed {
+                return "Enable Twinpoint in Privacy & Security → \(ControlPermission.pane), then come back."
+            }
             if previouslyEnabled {
                 return "macOS needs approval for this copy of Twinpoint. Viewing still works."
             }
-            if check.needsSettings {
-                return "Enable Twinpoint in Privacy & Security → \(ControlPermission.pane). Access updates automatically."
-            }
-            return "Allow a trusted guest to use selected windows. You can always join or share view only."
+            if detailed { return "Allow control here or wait until you choose Allow Interaction for a guest." }
+            return "Choose Allow Interaction to let a guest use your windows. Joining and view-only sharing need no control access."
         }
         if partial {
             switch check.result {
@@ -48,7 +49,7 @@ import AppKit
                 }
                 Text(title).font(.callout.weight(.medium))
                 Spacer(minLength:0)
-                if let access=check.access, !access.ready {
+                if let access=check.access, !access.ready, detailed {
                     if check.needsSettings || (previouslyEnabled && !enabled) {
                         Button("Open Settings…") {
                             check.returnedFromSettings()
@@ -57,7 +58,7 @@ import AppKit
                             }
                         }
                     } else {
-                        Button("Allow…") { check.request() }
+                        Button(enabled ? "Allow Pointer…" : "Allow…") { check.request(pointer:enabled) }
                     }
                 }
             }
@@ -85,20 +86,24 @@ struct PermissionSetup: View {
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
             ControlStatus(check:app.verification,previouslyEnabled:app.previouslyEnabled,detailed:true)
-            if !app.waitingForControl { ControlTestRow(check:app.verification) }
-            Divider()
-            Label("Choose each window in the macOS picker when you share.",systemImage:"macwindow.on.rectangle")
-            Label(app.hasLocalConnection ? "Local Network is working." :
-                "macOS asks for Local Network when you use the same Wi-Fi or Ethernet.",systemImage:"wifi")
-            if app.hasLocalConnection == false && (app.route != "internet" && app.route != "ipv6" || app.joinMode) {
-                Button("Local Network Settings…") {
-                    if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }.buttonStyle(.link).controlSize(.regular)
+            Label("Only Twinpoint needs control access. You can leave Twinpoint Typing Check off.",systemImage:"checkmark.shield")
+                .foregroundStyle(.secondary)
+            if !app.waitingForControl {
+                ControlTestRow(check:app.verification)
+                Divider()
+                Label("Choose each window in the macOS picker when you share.",systemImage:"macwindow.on.rectangle")
+                Label(app.hasLocalConnection ? "Local Network is working." :
+                    "macOS asks for Local Network when you use the same Wi-Fi or Ethernet.",systemImage:"wifi")
+                if app.hasLocalConnection == false && (app.route != "internet" && app.route != "ipv6" || app.joinMode) {
+                    Button("Local Network Settings…") {
+                        if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }.buttonStyle(.link).controlSize(.regular)
+                }
             }
             if app.waitingForControl {
-                Text("Your request to allow interaction will continue when you return. Cancel to leave access unchanged.")
+                Text("Return within 90 seconds to finish allowing this guest. Cancel to keep access unchanged.")
                     .foregroundStyle(.secondary)
             }
         }.font(.callout).fixedSize(horizontal:false,vertical:true)

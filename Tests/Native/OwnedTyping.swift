@@ -8,14 +8,32 @@ import AppKit
     precondition(wire && !copy.window.isVisible && !copy.window.isKeyWindow && !NSApp.isActive)
     #endif
     if wire {
-        // Fixed protocol commands exercise the same remote window and
-        // encrypted link without depending on an active keyboard window.
-        // Only the app's disposable example handles them. No AX requests.
+        // Deliver AppKit text input directly to the hidden view. Only the
+        // key-window state is modeled. Keep the real first responder,
+        // grant, text parser, shortcut dispatch and window routing.
+        if step=="replace" {
+            copy.view.insertText("must stay local",replacementRange:NSRange(location:NSNotFound,length:0))
+        }
+        #if OFFSCREEN_TEST
+        copy.view.fixtureFocus=true
+        defer { copy.view.fixtureFocus=false }
+        #endif
+        func commit(_ value:String) {
+            copy.view.insertText(value,replacementRange:NSRange(location:NSNotFound,length:0))
+        }
+        func key(_ chars:String,_ code:UInt16,_ modifiers:NSEvent.ModifierFlags=[]) {
+            let event=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:modifiers,
+                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:copy.window.windowNumber,
+                context:nil,characters:chars,charactersIgnoringModifiers:chars,isARepeat:false,keyCode:code)!
+            if modifiers.contains(.command) { _=copy.view.performKeyEquivalent(with:event) }
+            else { copy.view.keyDown(with:event) }
+        }
         let size=copy.info.size
         func point(_ op:String, _ x:CGFloat, _ y:CGFloat) {
             // Exercise the actual AppKit view's event and scaling logic
             // directly. Never send an event to the user's desktop.
-            let normalized=CGPoint(x:x/size.width,y:1-(415-y)/size.height)
+            let localY=step.hasPrefix("ax") ? y : 415-y
+            let normalized=CGPoint(x:x/size.width,y:1-localY/size.height)
             let pt=copy.view.convert(copy.view.location(normalized),to:nil)
             let type:NSEvent.EventType = op == "down" ? .leftMouseDown : op == "drag" ? .leftMouseDragged : .leftMouseUp
             guard let e=NSEvent.mouseEvent(with:type,location:pt,modifierFlags:[],
@@ -28,6 +46,18 @@ import AppKit
             }
         }
         switch step {
+        case "axSelect":
+            point("down",25,355); point("drag",150,355); point("up",370,355)
+        case "axReplace":
+            commit("Café 🌊")
+        case "axWeb":
+            point("down",352,181); point("up",352,181)
+        case "axDraft":
+            point("down",302,109); point("up",302,109)
+            for char in "Shared draft" { commit(String(char)) }
+        case "axSecure":
+            point("down",63,29); point("up",63,29)
+            commit("!")
         case "toggle":
             point("down",440,186)
             point("up",440,186)
@@ -36,14 +66,13 @@ import AppKit
             point("drag",70,130)
             point("up",310,130)
         case "replace":
-            copy.view.insertText("must stay local",replacementRange:NSRange(location:NSNotFound,length:0))
-            copy.action("paste",["text":"Café 🌊"])
+            commit("Café 🌊")
         case "edit":
-            copy.action("key",["k":WindowEdit.back.rawValue])
-            for c in "abc" { copy.action("key",["text":String(c)]) }
+            key("\u{7f}",51)
+            for c in "abc" { commit(String(c)) }
         case "burst":
-            copy.action("key",["k":WindowEdit.all.rawValue])
-            for c in "abcdefghijklmnopqrstuvwxyz" { copy.action("key",["text":String(c)]) }
+            key("a",0,.command)
+            for c in "abcdefghijklmnopqrstuvwxyz" { commit(String(c)) }
         case "drag":
             point("down",110,304)
             point("drag",160,313)
@@ -129,7 +158,7 @@ import AppKit
         print("BLOCKED — The keyboard test needs an unlocked Mac. Run ./native.sh --test --offscreen for the separate network test.")
         exit(77)
     }
-    print(wire ? "Network test with the built-in example, no keyboard or Accessibility" : "Guest AppKit mouse and keyboard events")
+    print(wire ? "Network test with hidden AppKit and WebKit fixtures, simulated viewer focus" : "Guest AppKit mouse and keyboard events")
     let host = try HostRoom(ip:"127.0.0.1",name:"Owner",online:true,nativeWindows:true)
     let hub = WindowHub(host)
     let share = WindowSharing(hub:hub,room:host)
@@ -161,6 +190,9 @@ import AppKit
     hub.setAccess(actor,allowed:true)
     if wire {
         try await exampleOverNetwork(hub,peer,actor)
+        #if OFFSCREEN_TEST
+        try await hiddenControlsOverNetwork(hub,peer,actor)
+        #endif
         return
     }
     let fixture = TypingLab()
@@ -291,6 +323,7 @@ import AppKit
         require(false,"Offscreen document")
         return
     }
+    defer { hub.retire(surface) }
     hub.onReset = { _,who in example.reset(who) }
     hub.onInput = { _,who,input in InputResult(example.controller.apply(input,by:who,to:example)) }
     func render() throws {
@@ -309,10 +342,11 @@ import AppKit
             "Owner, peer and Dock viewer use different processes")
     peer.run("toggle")
     await waitFor("Network click changes the checkbox") { example.toggle.state == .on && example.paper.guides }
+    await waitFor("The viewer receives the click receipt from the owner") { peer.confirmedClicks==1 }
     peer.run("selection")
     await waitFor("Drag selects the exact field contents") { example.selection(actor) == "Field notes" }
     peer.run("replace")
-    await waitFor("An unfocused responder stays silent and the guest’s explicit Unicode message replaces the selection") { example.title.stringValue == "Café 🌊" }
+    await waitFor("An unfocused responder stays silent and committed Unicode replaces the selection") { example.title.stringValue == "Café 🌊" }
     peer.run("edit")
     await waitFor("Backspace deletes the whole emoji and three keys arrive in order") {
         example.title.stringValue == "Café abc"
@@ -330,6 +364,40 @@ import AppKit
     require(!example.window.isVisible,"The owner’s sample stayed off the desktop")
     require(hub.status(actor)?.accepted == 40 && hub.status(actor)?.actions == 40,
             "All 40 actions have exactly one acceptance")
+    // Hold encode cost constant to measure delivery through the real
+    // transport, viewer pipe and JPEG decoder, including dropped frames.
+    guard let picture=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.78]) else {
+        throw CocoaError(.coderInvalidValue)
+    }
+    let start=ProcessInfo.processInfo.systemUptime
+    let initial=peer.visibleFrames
+    for i in 0..<60 {
+        let delay=start+Double(i)/24-ProcessInfo.processInfo.systemUptime
+        if delay>0 { try await Task.sleep(for:.seconds(delay)) }
+        hub.picture(surface,jpeg:picture)
+        if i == 15 || i == 36 { peer.run("toggle") }
+    }
+    await waitFor("The last frame arrives even when motion stops") { peer.lastFrame == 62 }
+    let elapsed=ProcessInfo.processInfo.systemUptime-start
+    print("Delivery sample: \(peer.visibleFrames-initial)/60 frames of \(picture.count) bytes in \(Int(elapsed*1000)) ms")
+    await waitFor("Live pictures do not swallow concurrent input") { hub.status(actor)?.accepted==44 && example.toggle.state == .on }
+    #if OFFSCREEN_TEST
+    // Exercise incremental frames across QUIC, TLS, viewer pipes and the
+    // real decoder using two states of the same rendered example.
+    let prior=hub.delivery(actor)!
+    func snapshot() -> CGImage {
+        view.layoutSubtreeIfNeeded()
+        let fresh=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
+        view.cacheDisplay(in:view.bounds,to:fresh)
+        return fresh.cgImage!
+    }
+    let baseline=snapshot()
+    example.title.stringValue="a short change"
+    let changed=snapshot()
+    try await checkBandDelivery(hub,peer,actor,surface,baseline,changed)
+    let later=hub.delivery(actor)!
+    require(later.bands-prior.bands==4,"Incremental frames reached a real negotiated viewer")
+    #endif
     let previous=hub.status(actor)?.actions
     hub.setAccess(actor,allowed:false)
     await waitFor("Revocation reaches the viewer") { !peer.controlled }

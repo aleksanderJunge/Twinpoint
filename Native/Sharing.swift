@@ -42,7 +42,9 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         self.hub = hub
         self.room = room
         super.init()
+        hub.onBandInterest = { [weak self] id,enabled in self?.sources[id]?.setBands(enabled) }
         hub.onPoint = { [weak self] s, member, p in self?.sources[s]?.marker.point(member,p) }
+        hub.onClick = { [weak self] s, member, p in self?.sources[s]?.marker.click(member,p) }
         hub.onClearPointer = { [weak self] s, who in self?.sources[s]?.marker.remove(who) }
         hub.onReset = { [weak self] s, who in
             self?.sources[s]?.interaction.reset(who)
@@ -69,9 +71,11 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         hub.onCopy = { [weak self] s, who in
             if let sample = self?.examples[s] { return sample.selection(who) }
             guard let self, !self.paused, !self.picking, let source = self.sources[s],
-                  let field = source.interaction.selectedField(for:who),
                   case .success(let surface) = self.resolve(source) else { return nil }
-            return surface.selection(field)
+            guard let field=source.interaction.selectedField(for:who) else {
+                return source.interaction.selectedDocumentText(for:who)
+            }
+            return surface.selection(field,caret:source.interaction.caret(for:who))
         }
     }
 
@@ -240,7 +244,7 @@ final class WindowSharing: NSObject, SCContentSharingPickerObserver {
         let source = CapturedWindow(target)
         sources[id] = source
         examples[id] = sample
-        source.onImage = { [weak self] data in self?.hub.picture(id,jpeg:data) }
+        source.onImage = { [weak self] data,band in self?.hub.picture(id,jpeg:data,band:band) }
         source.onResize = { [weak self] size in self?.hub.resize(id,to:size) }
         source.onEnd = { [weak self] error in
             guard let self, self.sources[id] != nil else { return }
@@ -371,7 +375,24 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
     // The capture queue may outrun AppKit. Keep the last image even when
     // the application goes completely still after a single edit.
     private let lock = NSLock()
-    private var ready: (CGSize, Data)?
+    private struct Encoded {
+        let size:CGSize
+        let jpeg:Data
+        let serial:UInt64
+        let band:PictureBand?
+    }
+    private var ready:Encoded?
+    private let rows=ChangedRows()
+    private var bandsEnabled=false
+    func setBands(_ enabled:Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.bandsEnabled=enabled
+            if !enabled { self.rows.reset() }
+        }
+    }
+    private var serial:UInt64=0       // encoder queue only
+    private var deliveredSerial:UInt64? // main queue only
     #if NATIVE_TEST
     var delivered = 0
     var received = 0
@@ -384,7 +405,7 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
     private static let colors = CGColorSpace(name:CGColorSpace.sRGB)!
     let interaction = WindowInteraction<MacWindow>()
     let marker = MarkerOverlay()
-    var onImage: (Data) -> Void = { _ in }
+    var onImage: (Data,PictureBand?) -> Void = { _,_ in }
     var onResize: (CGSize) -> Void = { _ in }
     var onEnd: (Error?) -> Void = { _ in }
 
@@ -446,6 +467,7 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
         interaction.clear()
         if changed {
             marker.clear()
+            deliveredSerial=nil
             resizing = true
             onResize(bounds.size)
             stream.updateConfiguration(configuration()) { [weak self,weak stream] error in
@@ -464,6 +486,8 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]])?.first,
               info[.status] as? Int == SCFrameStatus.complete.rawValue,
               let buffer = sample.imageBuffer else { return }
+        serial &+= 1
+        let changed=bandsEnabled ? rows.compare(buffer) : nil
         let image = CIImage(cvPixelBuffer:buffer)
         let size = image.extent.size
         let key = CIImageRepresentationOption(rawValue:kCGImageDestinationLossyCompressionQuality as String)
@@ -471,10 +495,13 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
         if (jpeg?.count ?? 0) > ImagePacket.maxBytes {
             jpeg = Self.context.jpegRepresentation(of:image,colorSpace:Self.colors,options:[key:0.5])
         }
-        guard let jpeg else { return }
+        guard let jpeg, (4...ImagePacket.maxBytes).contains(jpeg.count) else { return }
+        let patch = jpeg.count>8192 ? changed.flatMap {
+            ChangedRows.encode($0,in:image,context:Self.context,colors:Self.colors)
+        } : nil
         lock.lock()
         let scheduled = ready != nil
-        ready = (size,jpeg)
+        ready = Encoded(size:size,jpeg:jpeg,serial:serial,band:patch)
         lock.unlock()
         if scheduled { return }
         DispatchQueue.main.async { [weak self,weak stream] in
@@ -485,11 +512,15 @@ private final class CapturedWindow: NSObject, SCStreamOutput, SCStreamDelegate {
             self.lock.unlock()
             #if NATIVE_TEST
             self.received += 1
-            self.lastSize = packet?.0 ?? .zero
-            if let packet, CaptureSize.fits(packet.0,requested:self.size) { self.delivered += 1 }
+            self.lastSize = packet?.size ?? .zero
+            if let packet, CaptureSize.fits(packet.size,requested:self.size) { self.delivered += 1 }
             #endif
-            guard let packet, CaptureSize.fits(packet.0,requested:self.size) else { return }
-            self.onImage(packet.1)
+            guard let packet, CaptureSize.fits(packet.size,requested:self.size) else { return }
+            // If AppKit skipped a frame, the previous raw image isn't the
+            // last published one. Fall back to the complete new picture.
+            let adjacent=self.deliveredSerial == (packet.serial &- 1)
+            self.deliveredSerial=packet.serial
+            self.onImage(packet.jpeg,adjacent ? packet.band : nil)
         }
     }
 

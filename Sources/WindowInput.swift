@@ -52,7 +52,7 @@ struct TextChange: Equatable {
     let selection: NSRange
     let insert: String?
 
-    static func plan(_ input: WindowInput, selected: NSRange, in value: String, multiline: Bool) -> TextChange? {
+    static func plan(_ input: WindowInput, selected: NSRange, in value: String, multiline: Bool, fixedEnd:Int? = nil) -> TextChange? {
         let text = value as NSString
         guard text.length <= 1_000_000, selected.location >= 0, selected.length >= 0,
               selected.location <= text.length, selected.length <= text.length - selected.location,
@@ -67,6 +67,18 @@ struct TextChange: Equatable {
             guard multiline || char.rangeOfCharacter(from:.newlines) == nil else { return nil }
             return replace(char)
         case .edit(let key, let extend):
+            if extend, key == .left || key == .right || key == .home || key == .end {
+                let fixed = fixedEnd == hi ? hi : fixedEnd == lo ? lo : (key == .left || key == .home ? hi : lo)
+                let moving = fixed == lo ? hi : lo
+                let to:Int
+                switch key {
+                case .home: to=0
+                case .end: to=text.length
+                case .left: to=moving==0 ? 0 : text.rangeOfComposedCharacterSequence(at:moving-1).location
+                default: to=moving==text.length ? moving : NSMaxRange(text.rangeOfComposedCharacterSequence(at:moving))
+                }
+                return move(min(fixed,to),max(fixed,to))
+            }
             let prev = lo==0 ? 0 : text.rangeOfComposedCharacterSequence(at:lo-1).location
             let next = hi==text.length ? hi : NSMaxRange(text.rangeOfComposedCharacterSequence(at:hi))
             switch key {
@@ -77,14 +89,14 @@ struct TextChange: Equatable {
                 let range=key == .back ? NSRange(location:prev,length:lo-prev):NSRange(location:hi,length:next-hi)
                 if range.length==0 {return move(lo,hi)}
                 return TextChange(selection:range,insert:"")
-            case .home: return extend ? move(0,hi):move(0,0)
-            case .end: return extend ? move(lo,text.length):move(text.length,text.length)
+            case .home: return move(0,0)
+            case .end: return move(text.length,text.length)
             case .left:
                 let target = lo==hi ? prev:lo
-                return extend ? move(prev,hi):move(target,target)
+                return move(target,target)
             case .right:
                 let target = lo==hi ? next:hi
-                return extend ? move(lo,next):move(target,target)
+                return move(target,target)
             }
         default: return nil
         }
@@ -155,5 +167,60 @@ enum TextGeometry {
             else if range.location>offset { stop.pointee=true }
         }
         return result ?? text.rangeOfComposedCharacterSequence(at:offset)
+    }
+}
+
+// HTML editors preserve a trailing or repeated ASCII space by returning
+// U+00A0. Track only positions this guest introduced, never field contents.
+// The next command still requires an exact digest of the actual AX value.
+struct WebSpaces {
+    private var offsets=IndexSet()
+    private var normalizes=false
+    var isEmpty:Bool { offsets.isEmpty }
+
+    func replacing(_ range:NSRange, with text:String) -> WebSpaces {
+        var result=WebSpaces()
+        result.normalizes=normalizes
+        let length=text.utf16.count
+        for offset in offsets {
+            if offset<range.location { result.offsets.insert(offset) }
+            else if offset>=NSMaxRange(range) {
+                result.offsets.insert(offset-range.length+length)
+            }
+        }
+        for (i,c) in text.utf16.enumerated() where c==32 { result.offsets.insert(range.location+i) }
+        return result
+    }
+
+    // Reconstruct the intended plain text only for an already-validated
+    // guest edit. Owner-authored NBSPs anywhere else remain significant.
+    func plain(_ text:String) -> String {
+        guard !offsets.isEmpty else { return text }
+        var units=Array(text.utf16)
+        for i in offsets where units.indices.contains(i) && units[i]==160 { units[i]=32 }
+        return String(decoding:units,as:UTF16.self)
+    }
+
+    // In a control which has already normalized spaces, a pair of
+    // ASCII spaces can collapse to a single accessible character. Preserve
+    // the second of each pair, only inside the guest's whitespace.
+    func forDisplay(_ text:String) -> String {
+        guard normalizes, !offsets.isEmpty else { return text }
+        var units=Array(text.utf16)
+        for i in offsets where i>0 && i<units.count && units[i]==32 && units[i-1]==32 {
+            units[i]=160
+        }
+        return String(decoding:units,as:UTF16.self)
+    }
+
+    // Keep guest-owned spaces even while they are ordinary U+0020.
+    // Backspace can expose one at the end and make it U+00A0 again.
+    func confirmed(in actual:String) -> WebSpaces {
+        var result=self
+        let units=actual as NSString
+        if offsets.contains(where:{ $0<units.length && units.character(at:$0)==160 }) {
+            result.normalizes=true
+        }
+        return result
     }
 }

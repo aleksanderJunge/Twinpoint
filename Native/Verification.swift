@@ -11,15 +11,7 @@ struct HostAccess: Equatable {
         return HostAccess(accessibility:trusted,pointer:ControlPermission.pointerAllowed(trusted:trusted))
     }
 
-    func shouldPromptOnLaunch(reviewed:Bool,hadControl:Bool,changedBuild:Bool) -> Bool {
-        // A new ad-hoc signature can invalidate prior access while the
-        // Settings switch still looks enabled. Prompt once for that build.
-        // A person who only views windows never gets an upgrade prompt.
-        !ready && (!reviewed || (hadControl && changedBuild))
-    }
-
-    // Invoked by first-run onboarding or a local control action. Both calls
-    // can return before Settings applies a decision.
+    // Only an explicit local control action can initiate a system request.
     func request() {
         if !accessibility {
             let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -51,7 +43,6 @@ struct HostAccess: Equatable {
     private let prompt:(HostAccess) -> Void
     @Published private var askedControl = false
     @Published private var askedPointer = false
-    private var followingGrant = false
 
     init(deliver:@escaping (CGEvent) -> Void = { $0.postToPid(getpid()) },
          prompt:@escaping (HostAccess) -> Void = { $0.request() },
@@ -89,28 +80,19 @@ struct HostAccess: Equatable {
         return access.accessibility ? askedPointer : askedControl
     }
 
-    func request() {
+    // A delayed AX grant must never turn the original action into a second
+    // prompt. Offer pointer recovery separately only if preflight fails.
+    func request(pointer:Bool = false) {
         refresh()
-        guard let access, !access.ready, !needsSettings else { return }
+        guard let access, access.accessibility == pointer, !access.ready, !needsSettings else { return }
         pendingVerification = true
-        followingGrant = true
         if !access.accessibility { askedControl = true }
         else { askedPointer = true }
         prompt(access)
         refresh()
     }
 
-    func followGrant() {
-        guard followingGrant, let access, access.accessibility else { return }
-        followingGrant = false
-        if !access.pointer && !askedPointer {
-            request()
-            followingGrant = false
-        }
-    }
-
     func cancelRequest() {
-        followingGrant = false
         stop()
         pendingVerification = true
     }

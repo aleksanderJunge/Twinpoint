@@ -21,11 +21,21 @@ final class MarkerOverlay {
     var hasPointers: Bool { !view.cursors.isEmpty }
 
     func point(_ member: Member, _ p: CGPoint?) {
+        if let ping=view.pings[member.id], p != CGPoint(x:ping.1[0],y:ping.1[1]) {
+            view.pings[member.id]=nil
+        }
         view.point(member, p)
         if !hasPointers { hide() }
     }
 
+    func click(_ member:Member,_ point:CGPoint) {
+        guard let current=view.cursors[member.id], current.1 == [point.x,point.y] else { return }
+        view.pings[member.id]=(member,current.1,Date.timeIntervalSinceReferenceDate)
+        view.needsDisplay=true
+    }
+
     func remove(_ id: Int) {
+        view.pings[id] = nil
         view.cursors[id] = nil
         view.occluded.remove(id)
         view.needsDisplay = true
@@ -155,7 +165,7 @@ final class MarkerView: NSView {
             colors[line.color].setStroke()
             path.stroke()
         }
-        for (member, p, time) in pings.values {
+        for (member, p, time) in pings.values where !occluded.contains(member.id) {
             let c = point(p)
             let r = min(36, 8 + 32 * (Date.timeIntervalSinceReferenceDate - time))
             let path = NSBezierPath(ovalIn: CGRect(x: c.x-r, y: c.y-r, width: r*2, height: r*2))

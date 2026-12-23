@@ -59,6 +59,7 @@ func require(_ passed: Bool, _ detail: String) {
 
 @MainActor private func runWindows(_ host: NativeApp) async throws {
     frameChecks()
+    pipelineChecks()
     await pdfChecks()
     updateChecks()
     gestureFeedbackChecks()
@@ -381,7 +382,12 @@ func runNativeTests(_ app: NativeApp) {
         do {
             #if OFFSCREEN_TEST
             guard CommandLine.arguments.dropFirst() == ["--offscreen"] else { exit(2) }
+            addressingChecks()
+            await hiddenControlChecks()
+            await hiddenPDFChecks()
             frameChecks()
+            pipelineChecks()
+            await bandChecks()
             updateChecks()
             gestureFeedbackChecks()
             backgroundChecks()
@@ -391,6 +397,7 @@ func runNativeTests(_ app: NativeApp) {
             require(offline,"Separate offline sample loads PDFKit and modern WKWebView without ordering a window")
             try await peopleChecks()
             try await receiptChecks()
+            try await delayedSelectionChecks()
             try await ownedWindowTyping()
             require(!NSApp.windows.contains(where: { $0.isVisible }) && !NSApp.isActive,
                     "No test windows shown and no app activation")
@@ -420,9 +427,17 @@ struct NativeTestApp {
     static func main() {
         setbuf(stdout,nil)
         DockWindowApp.runIfEmbedded()
+        #if OFFSCREEN_TEST
+        let app = FixtureApplication.shared
+        #else
         let app = NSApplication.shared
+        #endif
         let owner = NativeApp()
+        #if OFFSCREEN_TEST
+        app.setActivationPolicy(.prohibited)
+        #else
         app.setActivationPolicy(.accessory)
+        #endif
         InputGuest.launchIfNeeded(app)
         startAddressReceiverIfNeeded()
         app.delegate = owner
